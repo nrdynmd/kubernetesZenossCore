@@ -1,0 +1,197 @@
+---
+# Headless Service for stable per-pod DNS and Erlang clustering
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-headless
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: rabbitmq
+    tier: infrastructure
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+    - name: management
+      port: 15672
+      targetPort: 15672
+    - name: epmd
+      port: 4369
+      targetPort: 4369
+
+---
+# ClusterIP Service
+# DNS: rabbitmq.zenoss.svc.cluster.local:5672
+# Matches ConfigMap: AMQP_HOST / AMQP_PORT (amqphost/amqpport in global.conf)
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: rabbitmq
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+    - name: management
+      port: 15672
+      targetPort: 15672
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rabbitmq-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: rabbitmq
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: rabbitmq
+    tier: infrastructure
+spec:
+  serviceName: rabbitmq-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: rabbitmq
+        tier: infrastructure
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: rabbitmq
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 60
+
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3.11-management
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: amqp
+              containerPort: 5672
+              protocol: TCP
+            - name: management
+              containerPort: 15672
+              protocol: TCP
+            - name: epmd
+              containerPort: 4369
+              protocol: TCP
+
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              value: "zenoss"
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: zenoss-secrets
+                  key: AMQP_PASSWORD
+            - name: RABBITMQ_DEFAULT_VHOST
+              value: "/zenoss"
+            - name: RABBITMQ_ERLANG_COOKIE
+              value: "zenoss-rabbit-cookie"
+            - name: RABBITMQ_NODENAME
+              value: "rabbit@rabbitmq-0"
+
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+
+          # postStart grants zenoss user full permissions on /zenoss vhost.
+          # RABBITMQ_DEFAULT_VHOST creates the vhost but does not set
+          # permissions for the default user — rabbitmqctl is required.
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - bash
+                  - -c
+                  - |
+                    for i in $(seq 1 30); do
+                      rabbitmqctl status > /dev/null 2>&1 && break
+                      sleep 2
+                    done
+                    rabbitmqctl set_permissions -p /zenoss zenoss '.*' '.*' '.*' || true
+
+          # tcpSocket probe avoids dependency on rabbitmq-diagnostics or nc.
+          # Validates AMQP port is accepting connections (the relevant check
+          # for Zenoss services that connect via AMQP).
+          readinessProbe:
+            tcpSocket:
+              port: 5672
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+            successThreshold: 1
+
+          livenessProbe:
+            tcpSocket:
+              port: 5672
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: zenoss
+          app.kubernetes.io/name: rabbitmq
+          tier: infrastructure
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
