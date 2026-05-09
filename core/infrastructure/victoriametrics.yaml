@@ -1,0 +1,205 @@
+# =============================================================================
+# VictoriaMetrics — Tier: infrastructure
+# =============================================================================
+# Image: victoriametrics/victoria-metrics:v1.101.0
+# RAM:   512M    CPU: 0.5
+# StartLevel: 1 (no prereqs)
+#
+# Replaces the HBase + OpenTSDB stack from Control Center.
+# VictoriaMetrics speaks OpenTSDB protocol natively — Zenoss sees no diff.
+#
+# Two ClusterIP Services with the same selector (opentsdb-writer,
+# opentsdb-reader) preserve the exact DNS names that Zenoss services expect,
+# with no configuration changes in global.conf.
+#
+# Data retention: 12 months.
+# =============================================================================
+
+---
+# opentsdb-writer — MetricConsumer writes metrics here
+# DNS: opentsdb-writer.zenoss.svc.cluster.local:4242
+# Matches ConfigMap: OPENTSDB_WRITER_HOST / OPENTSDB_WRITER_PORT
+apiVersion: v1
+kind: Service
+metadata:
+  name: opentsdb-writer
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: victoriametrics
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: victoriametrics
+  ports:
+    - name: opentsdb
+      port: 4242
+      targetPort: 4242
+
+---
+# opentsdb-reader — CentralQuery reads metrics here
+# DNS: opentsdb-reader.zenoss.svc.cluster.local:4242
+# Matches ConfigMap: OPENTSDB_READER_HOST / OPENTSDB_READER_PORT
+apiVersion: v1
+kind: Service
+metadata:
+  name: opentsdb-reader
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: victoriametrics
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: victoriametrics
+  ports:
+    - name: opentsdb
+      port: 4242
+      targetPort: 4242
+
+---
+# victoriametrics — HTTP API for Grafana / direct queries
+# DNS: victoriametrics.zenoss.svc.cluster.local:8428
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoriametrics
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: victoriametrics
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: victoriametrics
+  ports:
+    - name: http
+      port: 8428
+      targetPort: 8428
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: victoriametrics-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: victoriametrics
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: victoriametrics
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: victoriametrics
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: victoriametrics
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+spec:
+  serviceName: victoriametrics
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: victoriametrics
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: victoriametrics
+        tier: infrastructure
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: victoriametrics
+                topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: victoriametrics
+          image: victoriametrics/victoria-metrics:v1.101.0
+          imagePullPolicy: IfNotPresent
+
+          args:
+            - -storageDataPath=/storage
+            - -opentsdbListenAddr=:4242
+            - -httpListenAddr=:8428
+            # 12 months retention
+            - -retentionPeriod=12
+            # Accept out-of-order samples (common with Zenoss collector delays)
+            - -search.maxStalenessInterval=5m
+
+          ports:
+            - name: http
+              containerPort: 8428
+              protocol: TCP
+            - name: opentsdb
+              containerPort: 4242
+              protocol: TCP
+
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+
+          volumeMounts:
+            - name: storage
+              mountPath: /storage
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8428
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8428
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+            successThreshold: 1
+
+  volumeClaimTemplates:
+    - metadata:
+        name: storage
+        labels:
+          app.kubernetes.io/part-of: zenoss
+          app.kubernetes.io/name: victoriametrics
+          tier: infrastructure
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            # VictoriaMetrics compresses ~10:1; 50Gi holds ~500Gi raw data
+            storage: 50Gi

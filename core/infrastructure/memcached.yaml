@@ -1,0 +1,273 @@
+# =============================================================================
+# Memcached + Memcached-Session — Tier: infrastructure
+# =============================================================================
+# Image: memcached:1.6-alpine (official Docker Hub image)
+# RAM:   1G (memcached) / 256M (memcached-session)
+# StartLevel: 1 (no prereqs)
+#
+# Two instances:
+#   memcached:         ZODB RelStorage object cache (zodb-cacheservers in
+#                      global.conf). Reduces MariaDB round-trips for ZODB
+#                      object reads.
+#   memcached-session: Zope HTTP session storage (session-cachemanager
+#                      backend). Keeps Zope sessions alive across restarts.
+#
+# Both are pure in-memory — cold start is normal and expected.
+# No persistent storage, no authentication (matches CC deployment).
+# =============================================================================
+
+---
+# ClusterIP Service — main Memcached (ZODB cache)
+# DNS: memcached.zenoss.svc.cluster.local:11211
+# Matches ConfigMap: MEMCACHED_HOST / MEMCACHED_PORT
+apiVersion: v1
+kind: Service
+metadata:
+  name: memcached
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: memcached
+  ports:
+    - name: memcached
+      port: 11211
+      targetPort: 11211
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: memcached-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: memcached
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memcached
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: memcached
+  strategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: memcached
+        tier: infrastructure
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: memcached
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 10
+
+      containers:
+        - name: memcached
+          image: memcached:1.6-alpine
+          imagePullPolicy: IfNotPresent
+
+          # -m 1024: 1GB cache for ZODB objects
+          # -c 1024: max simultaneous connections
+          command:
+            - memcached
+            - -m
+            - "1024"
+            - -c
+            - "1024"
+
+          ports:
+            - name: memcached
+              containerPort: 11211
+              protocol: TCP
+
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "250m"
+            limits:
+              memory: "1536Mi"
+              cpu: "1000m"
+
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - echo stats | nc 127.0.0.1 11211 | grep -q uptime
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - echo stats | nc 127.0.0.1 11211 | grep -q uptime
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+---
+# =============================================================================
+# Memcached Session — Zope HTTP session storage
+# =============================================================================
+
+---
+# ClusterIP Service — Memcached Session
+# DNS: memcached-session.zenoss.svc.cluster.local:11211
+# Matches ConfigMap: MEMCACHED_SESSION_HOST / MEMCACHED_SESSION_PORT
+apiVersion: v1
+kind: Service
+metadata:
+  name: memcached-session
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached-session
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: memcached-session
+  ports:
+    - name: memcached
+      port: 11211
+      targetPort: 11211
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: memcached-session-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached-session
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: memcached-session
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memcached-session
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: memcached-session
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: memcached-session
+  strategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: memcached-session
+        tier: infrastructure
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: memcached-session
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 10
+
+      containers:
+        - name: memcached-session
+          image: memcached:1.6-alpine
+          imagePullPolicy: IfNotPresent
+
+          # -m 256: 256MB for session objects (small objects, high count)
+          command:
+            - memcached
+            - -m
+            - "256"
+            - -c
+            - "1024"
+
+          ports:
+            - name: memcached
+              containerPort: 11211
+              protocol: TCP
+
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - echo stats | nc 127.0.0.1 11211 | grep -q uptime
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - echo stats | nc 127.0.0.1 11211 | grep -q uptime
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1

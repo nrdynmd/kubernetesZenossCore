@@ -5,112 +5,86 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/part-of: zenoss
-    app.kubernetes.io/version: "6.9.0"
+    app.kubernetes.io/version: "6.8.0"
 data:
   # -----------------------------------------------------------------------
-  # Service endpoints
+  # Service endpoints — 6.8.0 RelStorage architecture
   #
   # These keys are set as environment variables in every pod spec.
   # configure-zenoss.sh uses envsubst to render global.conf.tpl at startup.
   #
-  # 6.9.0 architecture changes from 6.3.2:
-  #   - ZODB backend: RelStorage/MySQL → ZEO server
-  #   - MariaDB: single instance → mariadb-model + mariadb-events
-  #   - Memcached: removed (sessions in-memory, single Zope instance)
-  #   - Solr, ZooKeeper, HBase, OpenTSDB: removed
-  #   - ZenHub port: 8789 → 9988
-  #   - ZenHub key in global.conf: hubhost → zhhost (matches global.conf.tpl)
-  #   - Redis keys: redis-host/redis-port → redishost/redisport
+  # 6.8.0 architecture (vs 6.3.2):
+  #   - Same RelStorage/MySQL ZODB backend (not ZEO)
+  #   - Same single MariaDB instance for ZODB + ZEP
+  #   - ZenHub port: 8789 (unchanged)
+  #   - Memcached: ZODB object cache + session cache
+  #   - Solr in SolrCloud mode via ZooKeeper
+  #   - VictoriaMetrics replaces HBase + OpenTSDB
   # -----------------------------------------------------------------------
 
   # RabbitMQ
   AMQP_HOST: "rabbitmq.zenoss.svc.cluster.local"
   AMQP_PORT: "5672"
-  AMQP_PASSWORD: "zenoss"
+  AMQP_USER: "zenoss"
+  AMQP_VHOST: "/zenoss"
 
-  # ZODB / ZEO server
-  ZODB_HOST: "zodb.zenoss.svc.cluster.local"
-  ZODB_PORT: "8100"
+  # MariaDB — single instance for both ZODB (RelStorage) and ZEP events
+  ZODB_HOST: "mariadb.zenoss.svc.cluster.local"
+  ZODB_PORT: "3306"
+  ZODB_DB: "zodb"
+  ZODB_USER: "zenoss"
 
-  # MariaDB — events database (ZEP backend)
-  # Note: zep-db-host in global.conf.tpl is ZEP_DB_HOST env var
-  ZEP_DB_HOST: "mariadb-events.zenoss.svc.cluster.local"
+  # MariaDB — ZEP events database (same host as ZODB)
+  ZEP_DB_HOST: "mariadb.zenoss.svc.cluster.local"
   ZEP_DB_PORT: "3306"
-  ZEP_DB_PASSWORD: "zenoss"
-  ZEP_DB_ADMIN_PASSWORD: ""
+  ZEP_DB_NAME: "zenoss_zep"
+  ZEP_DB_USER: "zenoss"
 
-  # ZEP HTTP API — used by Zope and zeneventd
-  ZEP_URI: "http://zep.zenoss.svc.cluster.local:8084"
-
-  # Redis
+  # Redis — central ZODB object cache
   REDIS_HOST: "redis.zenoss.svc.cluster.local"
   REDIS_PORT: "6379"
 
-  # ZenHub
+  # Memcached — ZODB RelStorage cache layer
+  MEMCACHED_HOST: "memcached.zenoss.svc.cluster.local"
+  MEMCACHED_PORT: "11211"
+
+  # Memcached Session — Zope HTTP session store
+  MEMCACHED_SESSION_HOST: "memcached-session.zenoss.svc.cluster.local"
+  MEMCACHED_SESSION_PORT: "11211"
+
+  # ZenHub — central hub broker
   ZENHUB_HOST: "zenhub.zenoss.svc.cluster.local"
-  ZENHUB_PORT: "9988"
+  ZENHUB_PORT: "8789"
+  ZENHUB_XMLRPC_PORT: "8081"
+
+  # ZEP HTTP API — used by Zope and zeneventd
+  ZEP_URI: "http://zeneventserver.zenoss.svc.cluster.local:8084"
+  ZEP_HOST: "zeneventserver.zenoss.svc.cluster.local"
+  ZEP_PORT: "8084"
+
+  # Solr — model catalog (SolrCloud via ZooKeeper)
+  SOLR_HOST: "solr.zenoss.svc.cluster.local"
+  SOLR_PORT: "8983"
+  ZOOKEEPER_HOST: "zookeeper.zenoss.svc.cluster.local"
+  ZOOKEEPER_PORT: "2181"
+
+  # VictoriaMetrics — OpenTSDB endpoints for metric ingest and query
+  # opentsdb-writer used by MetricConsumer for ingest
+  # opentsdb-reader used by CentralQuery for graph reads
+  OPENTSDB_WRITER_HOST: "opentsdb-writer.zenoss.svc.cluster.local"
+  OPENTSDB_WRITER_PORT: "4242"
+  OPENTSDB_READER_HOST: "opentsdb-reader.zenoss.svc.cluster.local"
+  OPENTSDB_READER_PORT: "4242"
+
+  # CentralQuery — graph query service for Zope UI
+  CENTRALQUERY_HOST: "centralquery.zenoss.svc.cluster.local"
+  CENTRALQUERY_PORT: "8565"
+
+  # MetricConsumer — metric ingest endpoint for collectors
+  # controlplane_consumer CC mux replacement: collectors point directly here
+  CONTROLPLANE_CONSUMER_URL: "http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store"
+  METRICCONSUMER_HOST: "metricconsumer.zenoss.svc.cluster.local"
+  METRICCONSUMER_PORT: "8443"
 
   # Timezone
   TZ: "UTC"
-
-  # -----------------------------------------------------------------------
-  # zope.conf
-  # Mounted at /opt/zenoss/etc/zope.conf in the Zope container.
-  #
-  # Changes from 6.3.2:
-  #   - ZODB backend: RelStorage → ZEO client
-  #   - HTTP port: 9080 → 8080 (zproxy gone)
-  #   - Temporary storage: in-memory (single Zope instance)
-  #   - Beaker/memcached removed (memcached gone, beaker not used in codebase)
-  #
-  # Known gap: multiple Zope instances require shared session storage.
-  # When scaling beyond 1 replica, add memcached and configure beaker
-  # with a suitable backend.
-  # -----------------------------------------------------------------------
-  zope.conf: |
-    %define INSTANCE /opt/zenoss
-
-    default-zpublisher-encoding utf-8
-    instancehome $INSTANCE
-    effective-user zenoss
-    enable-product-installation off
-    maximum-number-of-session-objects 100000
-    conflict-error-log-level debug
-
-    <eventlog>
-      level info
-      <logfile>
-        path $INSTANCE/log/event.log
-        level info
-      </logfile>
-    </eventlog>
-
-    <logger access>
-      level WARN
-      <logfile>
-        path $INSTANCE/log/Z2.log
-        format %(message)s
-      </logfile>
-    </logger>
-
-    <http-server>
-      address 8080
-    </http-server>
-
-    <zodb_db temporary>
-      mount-point /temp_folder
-      <temporarystorage>
-        name temporary storage for sessioning
-      </temporarystorage>
-    </zodb_db>
-
-    <zodb_db main>
-      mount-point /
-      cache-size 100000
-      <zeoclient>
-        server zodb.zenoss.svc.cluster.local:8100
-        storage 1
-        name zeostorage
-        cache-size 200MB
-      </zeoclient>
-    </zodb_db>

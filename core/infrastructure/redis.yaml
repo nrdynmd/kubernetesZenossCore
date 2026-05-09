@@ -69,6 +69,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: zenoss
     app.kubernetes.io/name: redis
+    app.kubernetes.io/version: "6.8.0"
     tier: infrastructure
 spec:
   serviceName: redis-headless

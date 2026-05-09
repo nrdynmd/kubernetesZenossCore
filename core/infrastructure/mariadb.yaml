@@ -1,0 +1,275 @@
+# =============================================================================
+# MariaDB — Tier: infrastructure
+# =============================================================================
+# Image:  mariadb:10.6 (official Docker Hub image)
+# RAM:    1G    CPU: 2
+# StartLevel: 1 (no prereqs)
+#
+# Databases hosted (all in one instance, matching 6.3.2 CC deployment):
+#   - zodb          : RelStorage backend for Zope ZODB object database
+#   - zodb_session  : Zope temporary session objects
+#   - zenoss_zep    : ZEP (Zenoss Event Processor) events
+#
+# Setup approach:
+#   - MARIADB_DATABASE creates the primary `zodb` database and grants the
+#     zenoss user access to it.
+#   - An init SQL script (mounted via ConfigMap into
+#     /docker-entrypoint-initdb.d/) creates the additional databases and
+#     grants the zenoss user access to them.
+#   - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD matches original CC posture.
+#   - log_bin_trust_function_creators = 1 is required by ZEP schema
+#     migrations which create stored functions.
+#
+# Password: references zenoss-secrets.ZEP_DB_PASSWORD — the unified password
+# for the zenoss DB user across all three databases.
+# =============================================================================
+
+---
+# mariadb-config: my.cnf tuning + init SQL for additional databases
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mariadb-config
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: mariadb
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+data:
+  # Drop-in config — mounted at /etc/mysql/conf.d/zenoss.cnf
+  zenoss.cnf: |
+    [mysqld]
+    # Required by ZEP schema migrations that create stored functions/procedures
+    log_bin_trust_function_creators = 1
+
+    # InnoDB tuning from original Zenoss CC deployment
+    innodb_file_per_table     = 1
+    innodb_buffer_pool_size   = 800M
+    innodb_log_file_size      = 200M
+    innodb_log_buffer_size    = 8M
+    innodb_flush_method       = O_DIRECT
+    innodb_flush_log_at_trx_commit = 2
+    innodb_thread_concurrency = 0
+
+    max_allowed_packet = 64M
+    wait_timeout       = 86400
+
+    # Slow query logging for observability
+    slow_query_log      = 1
+    long_query_time     = 2
+
+    character_set_server = utf8
+    collation_server     = utf8_general_ci
+
+    [mysql]
+    max_allowed_packet = 64M
+
+    [mysqldump]
+    max_allowed_packet = 64M
+
+  # Init SQL — run once on first start after MARIADB_DATABASE creates `zodb`
+  # and the zenoss user.  Creates remaining databases and grants access.
+  init-zenoss-dbs.sql: |
+    CREATE DATABASE IF NOT EXISTS `zodb_session`
+      CHARACTER SET utf8 COLLATE utf8_general_ci;
+    CREATE DATABASE IF NOT EXISTS `zenoss_zep`
+      CHARACTER SET utf8 COLLATE utf8_general_ci;
+    GRANT ALL PRIVILEGES ON `zodb_session`.* TO 'zenoss'@'%';
+    GRANT ALL PRIVILEGES ON `zenoss_zep`.*    TO 'zenoss'@'%';
+    FLUSH PRIVILEGES;
+
+---
+# Headless Service — stable per-pod DNS
+# mariadb-0.mariadb-headless.zenoss.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb-headless
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: mariadb
+    tier: infrastructure
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: mariadb
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+
+---
+# ClusterIP Service
+# DNS: mariadb.zenoss.svc.cluster.local:3306
+# Matches ConfigMap: ZODB_HOST and ZEP_DB_HOST
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: mariadb
+    tier: infrastructure
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mariadb
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+
+---
+# PodDisruptionBudget
+# minAvailable: 0 permits eviction at 1 replica; raise to 1 for 2+ replicas.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mariadb-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: mariadb
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mariadb
+
+---
+# StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mariadb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: mariadb
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+spec:
+  serviceName: mariadb-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mariadb
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: mariadb
+        app.kubernetes.io/version: "6.8.0"
+        tier: infrastructure
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: mariadb
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 60
+
+      containers:
+        - name: mariadb
+          image: mariadb:10.6
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: mysql
+              containerPort: 3306
+              protocol: TCP
+
+          env:
+            # Primary database — MARIADB_USER gets full grants on this db
+            - name: MARIADB_DATABASE
+              value: "zodb"
+            - name: MARIADB_USER
+              value: "zenoss"
+            - name: MARIADB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zenoss-secrets
+                  key: ZEP_DB_PASSWORD
+            # Root access is localhost-only in the official mariadb image;
+            # empty root password matches original CC deployment posture.
+            - name: MARIADB_ALLOW_EMPTY_ROOT_PASSWORD
+              value: "yes"
+
+          # Requests match original CC RAMCommitment (1G, 2 CPU).
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "2Gi"
+              cpu: "2000m"
+
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            # Drop-in my.cnf for InnoDB tuning + ZEP function creators
+            - name: config
+              mountPath: /etc/mysql/conf.d/zenoss.cnf
+              subPath: zenoss.cnf
+              readOnly: true
+            # Init SQL script — run once on first start only
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/init-zenoss-dbs.sql
+              subPath: init-zenoss-dbs.sql
+              readOnly: true
+
+          readinessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - -h
+                - localhost
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+            successThreshold: 1
+
+          livenessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - -h
+                - localhost
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+      volumes:
+        - name: config
+          configMap:
+            name: mariadb-config
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: zenoss
+          app.kubernetes.io/name: mariadb
+          tier: infrastructure
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 20Gi

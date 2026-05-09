@@ -1,0 +1,188 @@
+# =============================================================================
+# ZooKeeper — Tier: infrastructure
+# =============================================================================
+# Image: zookeeper:3.8 (official Apache ZooKeeper image)
+# RAM:   256M    CPU: 0.5
+# StartLevel: 1 (no prereqs)
+#
+# Purpose: Coordination service required by Solr in SolrCloud mode.
+#   SolrCloud uses ZK to store collection configs, cluster state, and
+#   leader election. Single node is sufficient for a single Solr instance.
+#
+# This is NOT the HBase ZooKeeper (HBase is replaced by VictoriaMetrics).
+# Scale to 3 replicas for production HA (update ZOO_SERVERS accordingly).
+#
+# Ports: 2181 (client), 2888 (peer), 3888 (leader-election)
+# =============================================================================
+
+---
+# Headless + ClusterIP combined: single service with clusterIP: None
+# Provides stable per-pod DNS AND client DNS for Solr to reach ZK.
+# DNS: zookeeper.zenoss.svc.cluster.local:2181
+# Matches ConfigMap: ZOOKEEPER_HOST / ZOOKEEPER_PORT
+apiVersion: v1
+kind: Service
+metadata:
+  name: zookeeper
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: zookeeper
+    tier: infrastructure
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: zookeeper
+  ports:
+    - name: client
+      port: 2181
+      targetPort: 2181
+    - name: peer
+      port: 2888
+      targetPort: 2888
+    - name: leader-election
+      port: 3888
+      targetPort: 3888
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zookeeper-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: zookeeper
+    tier: infrastructure
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: zookeeper
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: zookeeper
+    app.kubernetes.io/version: "6.8.0"
+    tier: infrastructure
+spec:
+  serviceName: zookeeper
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: zookeeper
+        tier: infrastructure
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: zookeeper
+                topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: zookeeper
+          image: zookeeper:3.8
+          imagePullPolicy: IfNotPresent
+
+          env:
+            - name: ZOO_MY_ID
+              value: "1"
+            - name: ZOO_SERVERS
+              value: "server.1=zookeeper-0.zookeeper.zenoss.svc.cluster.local:2888:3888;2181"
+            # ruok is needed by Solr initContainer health checks
+            - name: ZOO_4LW_COMMANDS_WHITELIST
+              value: "mntr,conf,ruok,stat"
+            - name: ZOO_MAX_CLIENT_CNXNS
+              value: "60"
+
+          ports:
+            - name: client
+              containerPort: 2181
+            - name: peer
+              containerPort: 2888
+            - name: leader-election
+              containerPort: 3888
+
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: datalog
+              mountPath: /datalog
+
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - echo ruok | nc -w 2 localhost 2181 | grep -q imok
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - echo ruok | nc -w 2 localhost 2181 | grep -q imok
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+            successThreshold: 1
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: zenoss
+          app.kubernetes.io/name: zookeeper
+          tier: infrastructure
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+    - metadata:
+        name: datalog
+        labels:
+          app.kubernetes.io/part-of: zenoss
+          app.kubernetes.io/name: zookeeper
+          tier: infrastructure
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
