@@ -33,12 +33,15 @@ data:
   ZODB_PORT: "3306"
   ZODB_DB: "zodb"
   ZODB_USER: "zenoss"
+  ZODB_ADMIN_USER: "root"
+  ZODB_SESSION_DB: "zodb_session"
 
   # MariaDB — ZEP events database (same host as ZODB)
   ZEP_DB_HOST: "mariadb.zenoss.svc.cluster.local"
   ZEP_DB_PORT: "3306"
   ZEP_DB_NAME: "zenoss_zep"
   ZEP_DB_USER: "zenoss"
+  ZEP_DB_ADMIN_USER: "root"
 
   # Redis — central ZODB object cache
   REDIS_HOST: "redis.zenoss.svc.cluster.local"

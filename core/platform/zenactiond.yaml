@@ -1,0 +1,135 @@
+---
+# ============================================================
+# zenactiond — Event action daemon (notifications, alert escalation)
+#
+# Dependency chain: zenhub (:8789) + RabbitMQ → zenactiond
+# No exported ports — connects outbound to zenhub + RabbitMQ.
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zenactiond
+  namespace: zenoss
+  labels:
+    app: zenactiond
+    tier: platform
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/version: "6.8.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zenactiond
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: zenactiond
+        tier: platform
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+        fsGroup: 1206
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: zenactiond
+                topologyKey: kubernetes.io/hostname
+      initContainers:
+        - name: wait-for-zenhub
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z zenhub.zenoss.svc.cluster.local 8789 2>/dev/null; do
+                echo "ZenHub not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "ZenHub ready."
+        - name: wait-for-rabbitmq
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z rabbitmq.zenoss.svc.cluster.local 5672 2>/dev/null; do
+                echo "RabbitMQ not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "RabbitMQ ready."
+      containers:
+        - name: zenactiond
+          image: zenoss-local/zenoss-core:6.8.0
+          imagePullPolicy: Never
+          command:
+            - /bin/bash
+            - -c
+            - |
+              mkdir -p ${ZENHOME}/var
+              touch ${ZENHOME}/var/.configured
+              /opt/zenoss/bin/configure-zenoss.sh
+              exec /opt/zenoss/bin/zenactiond run
+          envFrom:
+            - configMapRef:
+                name: zenoss-config
+            - secretRef:
+                name: zenoss-secrets
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "1000m"
+          volumeMounts:
+            - name: zenoss-var
+              mountPath: /opt/zenoss/var
+            - name: zenoss-log
+              mountPath: /opt/zenoss/log
+          readinessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zenactiond.py
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zenactiond.py
+            initialDelaySeconds: 40
+            periodSeconds: 15
+            failureThreshold: 4
+      volumes:
+        - name: zenoss-var
+          emptyDir: {}
+        - name: zenoss-log
+          emptyDir: {}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zenactiond-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app: zenactiond
