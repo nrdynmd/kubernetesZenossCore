@@ -1,4 +1,18 @@
 ---
+# dirviewmonkey.py (ZenUtils patch) calls manage_permission('View',('Authenticated',),1)
+# on every FSPageTemplate without a .metadata file. This ConfigMap overrides that
+# for login_form.pt so anonymous users can reach the login form.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zenoss-login-form-metadata
+  namespace: zenoss
+data:
+  login_form.pt.metadata: |
+    [security]
+    View = 1:Anonymous,Authenticated,Manager
+
+---
 # ============================================================
 # zope — Zenoss UI (Zope/Twisted HTTP server)
 # Listens on port 8080 (from zope.conf.tpl: address 8080).
@@ -193,6 +207,9 @@ spec:
               mountPath: /opt/zenoss/log
             - name: zope-tmp
               mountPath: /tmp
+            - name: login-form-metadata
+              mountPath: /usr/local/lib/python2.7/dist-packages/Products/ZenModel/skins/zenmodel/login_form.pt.metadata
+              subPath: login_form.pt.metadata
           readinessProbe:
             # /zport/ruok returns "imok" when Zope is healthy
             exec:
@@ -221,6 +238,9 @@ spec:
           emptyDir: {}
         - name: zope-tmp
           emptyDir: {}
+        - name: login-form-metadata
+          configMap:
+            name: zenoss-login-form-metadata
 
 ---
 apiVersion: policy/v1
