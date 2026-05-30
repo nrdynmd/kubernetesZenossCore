@@ -83,6 +83,10 @@ data:
 
   metric-consumer-host: "metricconsumer.zenoss.svc.cluster.local"
   metric-consumer-port: "8443"
+  # CONTROLPLANE_CONSUMER_URL replaces the CC controlplane_consumer endpoint
+  # (localhost:22350) that MetricReporter.py defaults to. Daemons read this
+  # env var directly — it is not a global.conf key.
+  CONTROLPLANE_CONSUMER_URL: "http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store"
 
   opentsdb-host: "opentsdb.zenoss.svc.cluster.local"
   opentsdb-reader-port: "4242"

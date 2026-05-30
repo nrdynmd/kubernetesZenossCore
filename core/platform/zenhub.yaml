@@ -117,6 +117,11 @@ spec:
               value: /opt/zenoss
             - name: ZENOSS_DAEMON
               value: "1"
+            - name: CONTROLPLANE_CONSUMER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-config
+                  key: CONTROLPLANE_CONSUMER_URL
           resources:
             requests:
               memory: "256Mi"

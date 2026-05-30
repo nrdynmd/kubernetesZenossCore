@@ -200,7 +200,7 @@ spec:
               fi
 
               echo "Waiting for zenoss_model to accept queries (SolrCloud shard leader election)..."
-              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0" 2>/dev/null | grep -q '"status":0'; do
+              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0&wt=json" 2>/dev/null | grep -q '"status":0'; do
                 echo "zenoss_model not query-ready, retrying in 5s..."
                 sleep 5
               done
@@ -229,6 +229,11 @@ spec:
               value: /opt/zenoss
             - name: PYTHONPATH
               value: /opt/zenoss/lib/python
+            - name: CONTROLPLANE_CONSUMER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-config
+                  key: CONTROLPLANE_CONSUMER_URL
           ports:
             - name: http
               containerPort: 9080

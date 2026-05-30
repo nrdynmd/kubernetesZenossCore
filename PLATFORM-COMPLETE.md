@@ -191,6 +191,46 @@ in the UI on fresh deployments.
 
 ---
 
+## Metrics Pipeline and CONTROLPLANE_CONSUMER_URL
+
+Three metrics pipeline services deployed in `core/platform/`:
+
+| Service | Port | Role |
+|---|---|---|
+| metricconsumer | 8443 | Ingestion endpoint (WebSocket + REST); writes to VictoriaMetrics |
+| centralquery | 8888 | Query proxy; serves visualization.js and query API |
+| metricshipper | — | Reads metrics from central Redis; posts to MetricConsumer |
+
+`CONTROLPLANE_CONSUMER_URL` is set on all 7 platform daemon pods (`zope`, `zeneventserver`, `zeneventd`, `zenhub`, `zenhubworker`, `zenjobs`, `zenactiond`) via `configMapKeyRef` referencing the `zenoss-config` ConfigMap:
+
+```
+CONTROLPLANE_CONSUMER_URL=http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store
+```
+
+MetricReporter.py reads this env var to know where to POST daemon metrics. Without it, daemons default to `http://localhost:22350` which is unreachable and generates connection errors in the log.
+
+**Collector daemons** (zenping, zminion, zenpython, etc.) will get their own `CONTROLPLANE_CONSUMER_URL` when the collector-tier manifests are written. Collector metrics flow through a separate `collectorredis` → MetricShipper instance before reaching MetricConsumer.
+
+---
+
+## Known Gaps (Future Work)
+
+### 1. visualization.js returns 404 via NodePort
+`GET http://<node>:30980/static/performance/query/visualization.js` returns 404.
+Zope does not proxy `/static/performance/query/*` — that path is served by CentralQuery on port 8888. Requires a zproxy (nginx) deployment to route:
+- `/static/performance/query/*` → `centralquery:8888`
+- All other requests → `zope:9080`
+
+NodePort 30980 currently points directly at Zope; performance graphs in the UI will not load until zproxy is deployed.
+
+### 2. Collector metric pipeline not yet deployed
+The collector tier needs its own MetricShipper that reads from `collectorredis.zenoss.svc.cluster.local` (not the central `redis`) and forwards to MetricConsumer. The `metricshipper.yaml` key in `zenoss-config` configures this collector-tier shipper. It will be deployed alongside the collector daemon manifests (zenping, zminion, etc.).
+
+### 3. Solr Phase 2 check requires wt=json
+The `ensure-solr-collection` init container Phase 2 query polls Solr for `"status":0`. Solr returns XML by default — the grep match only works if `&wt=json` is appended to the query URL. This was discovered during a rolling restart and is now fixed in `zope.yaml`.
+
+---
+
 ## Cluster State After Platform Tier
 
 | Pod | Status | Tier |
