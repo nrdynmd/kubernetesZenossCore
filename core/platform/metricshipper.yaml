@@ -1,0 +1,157 @@
+---
+# MetricShipper (platform tier) — reads metrics from central Redis
+# (platform daemons post to redis:6379/0/metrics2) and forwards them
+# to MetricConsumer via WebSocket.
+# No listening port — outbound connections only.
+# CC Command: su - zenoss -c "cd /opt/zenoss && /bin/supervisord -n -c etc/metricshipper/supervisord.conf"
+# Mounts metricshipper-platform.yaml (central Redis) at the config path,
+# shadowing the collector-tier config that uses collectorredis.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metricshipper
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: metricshipper
+    tier: resmgr
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metricshipper
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: metricshipper
+        tier: resmgr
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: metricshipper
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # -----------------------------------------------------------------------
+        # wait-for-redis
+        # MetricShipper reads from central Redis. Without this gate it starts
+        # and immediately exits with a connection error.
+        # -----------------------------------------------------------------------
+        - name: wait-for-redis
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for Redis..."
+              until nc -z redis.zenoss.svc.cluster.local 6379; do
+                echo "Redis not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Redis is ready."
+
+        # -----------------------------------------------------------------------
+        # wait-for-metricconsumer
+        # MetricShipper connects to MetricConsumer WebSocket on startup.
+        # -----------------------------------------------------------------------
+        - name: wait-for-metricconsumer
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for MetricConsumer..."
+              until nc -z metricconsumer.zenoss.svc.cluster.local 8443; do
+                echo "MetricConsumer not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "MetricConsumer is ready."
+
+      containers:
+        - name: metricshipper
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -c
+            - |
+              cd /opt/zenoss && exec /bin/supervisord -n -c etc/metricshipper/supervisord.conf
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+            # supervisord inherits this PATH so 'metricshipper' resolves.
+            # CC used 'su - zenoss' which sourced the zenoss profile and got
+            # /opt/zenoss/bin on PATH. In K8s we must set it explicitly.
+            - name: PATH
+              value: /opt/zenoss/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          volumeMounts:
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/metricshipper/metricshipper.yaml
+              subPath: metricshipper-platform.yaml
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "pgrep -f 'metricshipper -c' > /dev/null"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "pgrep -f 'metricshipper -c' > /dev/null"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 3
+
+      volumes:
+        - name: zenoss-config
+          configMap:
+            name: zenoss-config
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: metricshipper-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: metricshipper
+spec:
+  maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metricshipper
