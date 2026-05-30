@@ -141,6 +141,11 @@ data:
     zep-admin-user root
     solr-search-limit 10000
     zauth-username zenoss_system
+    centralquery-host centralquery.zenoss.svc.cluster.local
+    centralquery-port 8888
+    centralquery-ratecutoff -1
+    metric-consumer-host metricconsumer.zenoss.svc.cluster.local
+    metric-consumer-port 8443
 
   # -----------------------------------------------------------------------
   # zookeeper.cfg
@@ -259,24 +264,37 @@ data:
 
   # -----------------------------------------------------------------------
   # metricshipper.yaml
-  # Replaces ControlCenter template references for auth and endpoints.
-  # redisurl points to collectorredis (collector-tier Redis).
-  # consumerurl points to MetricConsumer via ClusterDNS.
-  # Password is injected at runtime from the zenoss-secrets Secret.
+  # Collector-tier MetricShipper: reads from collectorredis, posts to
+  # MetricConsumer. Mounted in core/collector/metricshipper.yaml pods.
   # -----------------------------------------------------------------------
   metricshipper.yaml: |
     redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
     consumerurl: ws://metricconsumer.zenoss.svc.cluster.local:8443/ws/metrics/store
-    username: zenoss_system
+    readers: 2
+    writers: 1
+
+  # -----------------------------------------------------------------------
+  # metricshipper-platform.yaml
+  # Platform-tier MetricShipper: reads from central Redis (platform daemons
+  # post metrics here), posts to MetricConsumer.
+  # Mounted in core/platform/metricshipper.yaml pods.
+  # -----------------------------------------------------------------------
+  metricshipper-platform.yaml: |
+    redisurl: redis://redis.zenoss.svc.cluster.local:6379/0/metrics2
+    consumerurl: ws://metricconsumer.zenoss.svc.cluster.local:8443/ws/metrics/store
+    readers: 2
+    writers: 1
 
   # -----------------------------------------------------------------------
   # central-query-configuration.yaml
-  # Replaces ControlCenter template:
-  #   openTsdbUrl: http://127.0.0.1:4242
-  # Uses opentsdb-reader service for read queries.
+  # openTsdbUrl points to VictoriaMetrics (OpenTSDB-compatible at port 4242).
+  # proxyConfiguration points to MetricConsumer for metric store proxying.
+  # authEnabled: false — CC auth not available in K8s.
+  # SSL removed — internal K8s traffic does not need TLS.
+  # managedReporter CC entry removed — env vars not set in K8s.
   # -----------------------------------------------------------------------
   central-query-configuration.yaml: |
-    authEnabled: true
+    authEnabled: false
     logging:
       level: INFO
       loggers:
@@ -291,26 +309,43 @@ data:
       connectionTimeoutMs: 20000
       sendRateOptions: false
       ignoreRateOption: true
-      rateOptionCutoffTs: -1
+      maxTotalPoolConnections: 100
+      maxPoolConnectionsPerRoute: 100
+      executorThreadPoolCoreSize: 20
+      executorThreadPoolMaxSize: 250
+      dropCacheTries: 5
+    proxyConfiguration:
+      hostname: metricconsumer.zenoss.svc.cluster.local
+      port: 8443
+    http:
+      connectorType: nonblocking
+      port: 8888
+      adminPort: 58888
+      requestLog:
+        console:
+          enabled: false
+    managedReporter:
+      metricReporters:
+        - {posterType: http, username: "", password: "", protocol: http, host: metricconsumer.zenoss.svc.cluster.local, port: 8443, apiPath: /api/metrics/store}
 
   # -----------------------------------------------------------------------
   # metric-consumer-configuration.yaml
-  # Replaces ControlCenter metric-consumer-app/configuration.yaml.
-  # Uses opentsdb-writer service for metric writes.
-  # SSL keystore path remains as baked into the container image.
+  # openTsdbClientPool.clients points to VictoriaMetrics port 4242.
+  # authEnabled: false — CC auth not available in K8s.
+  # SSL removed — internal K8s traffic does not need TLS. Daemons POST
+  # plain HTTP via CONTROLPLANE_CONSUMER_URL env var; without SSL this
+  # works without cert trust configuration.
+  # managedReporter CC entry removed — CONTROLPLANE_CONSUMER_URL env var
+  # not set in K8s (that reporter would self-post back to MetricConsumer).
   # -----------------------------------------------------------------------
   metric-consumer-configuration.yaml: |
-    authEnabled: true
+    authEnabled: false
     logging:
       level: INFO
     http:
       port: 8443
       adminPort: 58443
       connectorType: nonblocking
-      ssl:
-        keyStore: etc/metric-consumer-app/cert/ssl.pfx
-        keyStorePassword: zapp_pass
-        keyStoreType: pkcs12
       requestLog:
         console:
           enabled: false
@@ -319,10 +354,29 @@ data:
     metricService:
       jobSize: 1000
       highCollisionMark: 2000000
+      lowCollisionMark: 1000000
+      perClientMaxBacklogSize: -1
+      perClientMaxPercentOfFairBacklogSize: 100
       maxClientWaitTime: 60000
-      minTimeBetweenBroadcast: 200
+      minTimeBetweenBroadcast: 100
+      minTimeBetweenNotification: 100
       tsdbWriterThreads: 1
-      writerURL: http://opentsdb-writer.zenoss.svc.cluster.local:4242/api/put
+      maxIdleTime: 10000
+      maxConnectionBackOff: 5000
+      minConnectionBackOff: 100
+      openTsdbClientPool:
+        maxKeepAliveTime: 300000
+        minTestTime: 60000
+        clientBufferSize: 65536
+        clients:
+          - {host: opentsdb-writer.zenoss.svc.cluster.local, port: 4242}
+        clientFactory:
+          keepAlive: true
+          connectTimeout: 1000
+          soTimeout: 1000
+    managedReporter:
+      metricReporters:
+        - {posterType: bean, beanName: metric-service-poster}
 
   # -------------------------------------------------------------------------
   # HBase JVM environment (shared by HMaster and RegionServer)

@@ -1,0 +1,155 @@
+---
+# MetricConsumer — receives metrics via WebSocket from MetricShipper,
+# writes to VictoriaMetrics via OpenTSDB protocol.
+# Port 8443: plain HTTP (SSL removed — internal K8s, no TLS needed).
+# Port 58443: Dropwizard admin HTTP (healthcheck, metrics).
+# CC Command: su - zenoss -c "cd /opt/zenoss && /bin/supervisord -n -c etc/metric-consumer-app/supervisord.conf"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metricconsumer
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: metricconsumer
+    tier: resmgr
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metricconsumer
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: zenoss
+        app.kubernetes.io/name: metricconsumer
+        tier: resmgr
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: metricconsumer
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # -----------------------------------------------------------------------
+        # wait-for-victoriametrics
+        # MetricConsumer opens OpenTSDB connections to VictoriaMetrics on startup.
+        # Without this check the JVM starts and immediately fails connections.
+        # -----------------------------------------------------------------------
+        - name: wait-for-victoriametrics
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for opentsdb-writer (VictoriaMetrics OpenTSDB port)..."
+              until nc -z opentsdb-writer.zenoss.svc.cluster.local 4242; do
+                echo "opentsdb-writer not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "opentsdb-writer is ready."
+
+      containers:
+        - name: metricconsumer
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -c
+            - |
+              cd /opt/zenoss && exec /bin/supervisord -n -c etc/metric-consumer-app/supervisord.conf
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1200Mi"   # JVM Xmx1024m + headroom
+              cpu: "2000m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+          ports:
+            - name: http
+              containerPort: 8443
+            - name: admin
+              containerPort: 58443
+          volumeMounts:
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/metric-consumer-app/configuration.yaml
+              subPath: metric-consumer-configuration.yaml
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: 58443
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /healthcheck
+              port: 58443
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            failureThreshold: 4
+
+      volumes:
+        - name: zenoss-config
+          configMap:
+            name: zenoss-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: metricconsumer
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: metricconsumer
+    tier: resmgr
+spec:
+  selector:
+    app.kubernetes.io/name: metricconsumer
+  ports:
+    - name: http
+      port: 8443
+      targetPort: 8443
+    - name: admin
+      port: 58443
+      targetPort: 58443
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: metricconsumer-pdb
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    app.kubernetes.io/name: metricconsumer
+spec:
+  maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metricconsumer
