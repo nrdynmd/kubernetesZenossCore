@@ -87,6 +87,11 @@ data:
   # (localhost:22350) that MetricReporter.py defaults to. Daemons read this
   # env var directly — it is not a global.conf key.
   CONTROLPLANE_CONSUMER_URL: "http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store"
+  # CONTROLPLANE=1 activates HttpPostPublisher in _cc_metric_writer_factory().
+  # Without this, only RedisListPublisher(localhost:6379) is used — which fails
+  # in K8s pods where no local Redis exists — causing NoCurrentExceptionError
+  # in zenhub/daemon logs every 30s and silently dropping all health metrics.
+  CONTROLPLANE: "1"
 
   opentsdb-host: "opentsdb.zenoss.svc.cluster.local"
   opentsdb-reader-port: "4242"

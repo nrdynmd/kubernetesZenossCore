@@ -92,6 +92,11 @@ spec:
                 configMapKeyRef:
                   name: zenoss-config
                   key: CONTROLPLANE_CONSUMER_URL
+            - name: CONTROLPLANE
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-config
+                  key: CONTROLPLANE
           resources:
             requests:
               memory: "256Mi"

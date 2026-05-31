@@ -145,6 +145,11 @@ spec:
                 configMapKeyRef:
                   name: zenoss-collector-config
                   key: CONTROLPLANE_CONSUMER_URL
+            - name: CONTROLPLANE
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CONTROLPLANE
           volumeMounts:
             - name: global-conf
               mountPath: /opt/zenoss/etc/global.conf

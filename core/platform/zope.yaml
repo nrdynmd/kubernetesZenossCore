@@ -233,6 +233,11 @@ spec:
                 configMapKeyRef:
                   name: zenoss-config
                   key: CONTROLPLANE_CONSUMER_URL
+            - name: CONTROLPLANE
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-config
+                  key: CONTROLPLANE
           ports:
             - name: http
               containerPort: 9080
