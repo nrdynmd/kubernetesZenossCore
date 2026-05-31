@@ -1,0 +1,204 @@
+# zproxy — Tier 03: Reverse Proxy / External Entry Point
+#
+# Image: zenoss/core_6.3:6.3.2_1
+# CC Command: /bin/supervisord -n -c /etc/zproxy/zproxy_supervisor.conf
+# CC Port: 8080 (HTTP)
+#
+# Key translation decisions:
+# - CC path /etc/zproxy/zproxy_supervisor.conf does not exist in the image.
+#   Actual path: /opt/zenoss/zproxy/conf/supervisord.conf (includes zproxy_supervisor.conf).
+#   Run as: cd /opt/zenoss && supervisord -n -c zproxy/conf/supervisord.conf
+#   CWD /opt/zenoss sets log/supervisord.log → /opt/zenoss/log/ (exists, writable).
+# - zproxy/sbin/zproxy start sets LD_LIBRARY_PATH=/opt/zenoss/zproxy/lib before
+#   exec-ing the custom nginx binary (which has Lua/pagespeed compiled in).
+#   The Lua shared libs require LD_LIBRARY_PATH; this is why we must use the
+#   zproxy wrapper script and not call nginx directly.
+# - CC used Redis-based Lua routing (hipache) to discover backends at runtime.
+#   In K8s, backends are stable Services. We override nginx.conf via ConfigMap
+#   subPath with a static upstream config — no Redis, no Lua routing needed.
+# - pagespeed is compiled into this nginx binary. It is disabled with 'pagespeed off;'
+#   in the overridden nginx.conf.
+# - The startup script's background workers (update_zopes, update_zope_static)
+#   scan localhost for zope processes and fetch http://127.0.0.1:9080/nginx_static.
+#   Both will fail silently since Zope is in a separate pod. Their changes to
+#   zope-upstreams.conf are irrelevant — our overridden nginx.conf does not
+#   include that file.
+# - NodePort 30980 moves here from zope.yaml. zproxy is now the external entry
+#   point; zope's Service changes to ClusterIP (internal only).
+# - zauth is not present in Core; its routes are omitted from the nginx config.
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zproxy
+  namespace: zenoss
+  labels:
+    app: zproxy
+    tier: frontend
+spec:
+  selector:
+    app: zproxy
+  type: NodePort
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30980   # External access: http://<server-ip>:30980
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zproxy-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: zproxy
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zproxy
+  namespace: zenoss
+  labels:
+    app: zproxy
+    tier: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zproxy
+  template:
+    metadata:
+      labels:
+        app: zproxy
+        tier: frontend
+    spec:
+      securityContext:
+        runAsUser: 1337     # zenoss uid
+        runAsGroup: 1206
+        fsGroup: 1337
+      terminationGracePeriodSeconds: 15
+      enableServiceLinks: false
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: zproxy
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # -----------------------------------------------------------------------
+        # wait-for-zope
+        # nginx resolves upstream hostnames at startup. Zope must be accepting
+        # connections before zproxy starts or nginx fails with "connection refused".
+        # -----------------------------------------------------------------------
+        - name: wait-for-zope
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for Zope port 9080..."
+              until nc -z zope.zenoss.svc.cluster.local 9080 2>/dev/null; do
+                echo "  Zope not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Zope ready."
+
+        # -----------------------------------------------------------------------
+        # wait-for-metricconsumer
+        # -----------------------------------------------------------------------
+        - name: wait-for-metricconsumer
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for MetricConsumer port 8443..."
+              until nc -z metricconsumer.zenoss.svc.cluster.local 8443 2>/dev/null; do
+                echo "  MetricConsumer not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "MetricConsumer ready."
+
+        # -----------------------------------------------------------------------
+        # wait-for-centralquery
+        # -----------------------------------------------------------------------
+        - name: wait-for-centralquery
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for CentralQuery port 8888..."
+              until nc -z centralquery.zenoss.svc.cluster.local 8888 2>/dev/null; do
+                echo "  CentralQuery not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "CentralQuery ready."
+
+      containers:
+        - name: zproxy
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          # CC Command: /bin/supervisord -n -c /etc/zproxy/zproxy_supervisor.conf
+          # Actual: supervisord conf is at zproxy/conf/supervisord.conf.
+          # CWD /opt/zenoss so supervisord log/pidfile resolve correctly.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              cd /opt/zenoss && exec /bin/supervisord -n -c zproxy/conf/supervisord.conf
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            # Override the bundled nginx.conf with our K8s-adapted config.
+            # All other files in /opt/zenoss/zproxy/conf/ remain from the image.
+            - name: zenoss-config
+              mountPath: /opt/zenoss/zproxy/conf/nginx.conf
+              subPath: zproxy-nginx.conf
+            # Clean log directory for supervisord
+            - name: zproxy-log
+              mountPath: /opt/zenoss/log
+            # Clean directory for nginx error/access logs
+            - name: zproxy-nginx-logs
+              mountPath: /opt/zenoss/zproxy/logs
+          readinessProbe:
+            # nginx is ready once it is listening on 8080
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+
+      volumes:
+        - name: zenoss-config
+          configMap:
+            name: zenoss-config
+        - name: zproxy-log
+          emptyDir: {}
+        - name: zproxy-nginx-logs
+          emptyDir: {}

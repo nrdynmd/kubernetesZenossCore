@@ -46,12 +46,11 @@ metadata:
 spec:
   selector:
     app: zope
-  type: NodePort
+  type: ClusterIP   # NodePort moved to zproxy (external entry point)
   ports:
     - name: http
       port: 9080
       targetPort: 9080
-      nodePort: 30980   # Access via http://<server-ip>:30980
 
 ---
 apiVersion: policy/v1
