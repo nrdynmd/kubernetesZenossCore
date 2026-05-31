@@ -24,13 +24,13 @@ metadata:
   name: zenping
   namespace: zenoss
   labels:
-    app: zenping
-    tier: collector
+    app.kubernetes.io/name: zenping
+    tier: resmgr
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: zenping
+      app.kubernetes.io/name: zenping
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -39,8 +39,8 @@ spec:
   template:
     metadata:
       labels:
-        app: zenping
-        tier: collector
+        app.kubernetes.io/name: zenping
+        tier: resmgr
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 30
@@ -55,7 +55,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zenping
+                    app.kubernetes.io/name: zenping
                 topologyKey: kubernetes.io/hostname
 
       initContainers:
@@ -195,4 +195,4 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: zenping
+      app.kubernetes.io/name: zenping

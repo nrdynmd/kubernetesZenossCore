@@ -18,12 +18,12 @@ metadata:
   name: collectorredis
   namespace: zenoss
   labels:
-    app: collectorredis
-    tier: collector
+    app.kubernetes.io/name: collectorredis
+    tier: resmgr
 spec:
   type: ClusterIP
   selector:
-    app: collectorredis
+    app.kubernetes.io/name: collectorredis
   ports:
     - name: redis
       port: 6379
@@ -36,12 +36,12 @@ metadata:
   name: collectorredis-headless
   namespace: zenoss
   labels:
-    app: collectorredis
-    tier: collector
+    app.kubernetes.io/name: collectorredis
+    tier: resmgr
 spec:
   clusterIP: None
   selector:
-    app: collectorredis
+    app.kubernetes.io/name: collectorredis
   ports:
     - name: redis
       port: 6379
@@ -57,7 +57,7 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: collectorredis
+      app.kubernetes.io/name: collectorredis
 
 ---
 apiVersion: apps/v1
@@ -66,21 +66,21 @@ metadata:
   name: collectorredis
   namespace: zenoss
   labels:
-    app: collectorredis
-    tier: collector
+    app.kubernetes.io/name: collectorredis
+    tier: resmgr
 spec:
   serviceName: collectorredis-headless
   replicas: 1
   selector:
     matchLabels:
-      app: collectorredis
+      app.kubernetes.io/name: collectorredis
   updateStrategy:
     type: RollingUpdate
   template:
     metadata:
       labels:
-        app: collectorredis
-        tier: collector
+        app.kubernetes.io/name: collectorredis
+        tier: resmgr
     spec:
       terminationGracePeriodSeconds: 30
       enableServiceLinks: false
@@ -92,7 +92,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: collectorredis
+                    app.kubernetes.io/name: collectorredis
                 topologyKey: kubernetes.io/hostname
 
       containers:
@@ -143,8 +143,8 @@ spec:
     - metadata:
         name: data
         labels:
-          app: collectorredis
-          tier: collector
+          app.kubernetes.io/name: collectorredis
+          tier: resmgr
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:

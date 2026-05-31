@@ -21,13 +21,13 @@ metadata:
   name: metricshipper-collector
   namespace: zenoss
   labels:
-    app: metricshipper-collector
-    tier: collector
+    app.kubernetes.io/name: metricshipper-collector
+    tier: resmgr
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: metricshipper-collector
+      app.kubernetes.io/name: metricshipper-collector
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -36,8 +36,8 @@ spec:
   template:
     metadata:
       labels:
-        app: metricshipper-collector
-        tier: collector
+        app.kubernetes.io/name: metricshipper-collector
+        tier: resmgr
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15
@@ -52,7 +52,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: metricshipper-collector
+                    app.kubernetes.io/name: metricshipper-collector
                 topologyKey: kubernetes.io/hostname
 
       initContainers:
@@ -156,4 +156,4 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: metricshipper-collector
+      app.kubernetes.io/name: metricshipper-collector
