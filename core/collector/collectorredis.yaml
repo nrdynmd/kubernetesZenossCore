@@ -19,7 +19,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: collectorredis
-    tier: resmgr
+    tier: collector
 spec:
   type: ClusterIP
   selector:
@@ -37,7 +37,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: collectorredis
-    tier: resmgr
+    tier: collector
 spec:
   clusterIP: None
   selector:
@@ -67,7 +67,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: collectorredis
-    tier: resmgr
+    tier: collector
 spec:
   serviceName: collectorredis-headless
   replicas: 1
@@ -80,7 +80,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: collectorredis
-        tier: resmgr
+        tier: collector
     spec:
       terminationGracePeriodSeconds: 30
       enableServiceLinks: false
@@ -144,7 +144,7 @@ spec:
         name: data
         labels:
           app.kubernetes.io/name: collectorredis
-          tier: resmgr
+          tier: collector
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:

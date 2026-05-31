@@ -22,7 +22,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: metricshipper-collector
-    tier: resmgr
+    tier: collector
 spec:
   replicas: 1
   selector:
@@ -37,7 +37,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: metricshipper-collector
-        tier: resmgr
+        tier: collector
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15
