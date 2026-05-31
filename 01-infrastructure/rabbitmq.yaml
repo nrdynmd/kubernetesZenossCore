@@ -179,7 +179,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: zenoss-secrets
-                  key: amqppassword
+                  key: AMQP_PASSWORD
             # Default vhost - creates /zenoss vhost on first start
             - name: RABBITMQ_DEFAULT_VHOST
               value: "/zenoss"

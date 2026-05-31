@@ -71,9 +71,11 @@ kubectl patch secret zenoss-secrets -n zenoss --type='json' \
   -p='[{"op":"add","path":"/data/amqppassword","value":"<base64_of_zenoss>"}]'
 ```
 
-**TODO for permanent fix:** Either rename the key in `rabbitmq.yaml` to `AMQP_PASSWORD`
-and update all references, or ensure `secrets.yaml` always creates `amqppassword` (lowercase).
-The latter is less disruptive — just update `secrets.yaml` to use the lowercase form.
+**Fixed permanently in rabbitmq.yaml:** `secrets.yaml` is gitignored so it cannot carry a fix.
+Instead, `rabbitmq.yaml` (both `core/infrastructure/` and `01-infrastructure/`) updated to
+reference `key: AMQP_PASSWORD` (uppercase), matching the key defined in `secrets.yaml` and
+consistent with all other uppercase Secret keys. No manual `kubectl patch` needed on future
+cluster rebuilds.
 
 ---
 
