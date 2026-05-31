@@ -32,6 +32,12 @@ data:
   # Remote collector: externally reachable address of the MetricConsumer Service.
   CONTROLPLANE_CONSUMER_URL: "http://<metricconsumer-host>:8443/api/metrics/store"
 
+  # Required alongside CONTROLPLANE_CONSUMER_URL. Without CONTROLPLANE=1,
+  # _cc_metric_writer_factory() only creates RedisListPublisher(localhost:6379)
+  # regardless of CONTROLPLANE_CONSUMER_URL — causing NoCurrentExceptionError
+  # in daemon logs every 30s and dropping all health metrics.
+  CONTROLPLANE: "1"
+
   # Name of this collector as registered in the Zenoss model.
   # Devices are assigned to a collector by this name. Must be unique per collector.
   # Corresponds to the --monitor flag passed to collector daemons.
