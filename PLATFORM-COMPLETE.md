@@ -12,8 +12,13 @@
 | zenjobs-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | resmgr |
 | zenactiond-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | resmgr |
 | zope-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | frontend |
+| metricconsumer-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | resmgr |
+| centralquery-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | resmgr |
+| metricshipper-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | resmgr |
+| zproxy-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | frontend |
 
-All 8 platform pods reached 1/1 Running within ~3 minutes of apply.
+All 12 platform pods (8 resmgr/frontend + 3 metrics pipeline + 1 zproxy) are 1/1 Running.
+Total cluster pod count: 20 (8 infrastructure + 12 platform).
 
 ---
 
@@ -39,13 +44,23 @@ Worker 1 reporting for work
 ```
 ✓
 
-### Zope UI
+### Zope UI (via zproxy)
 ```
 curl -sv -o /dev/null http://195.201.43.82:30980/zport/dmd
 ```
 Result: `302 → /zport/acl_users/cookieAuthHelper/login_form?came_from=...` ✓
 
-This is correct unauthenticated behavior. Zope is up and serving requests.
+Served through zproxy (nginx). NodePort 30980 is now on the zproxy Service;
+zope's Service is ClusterIP (internal only).
+
+### visualization.js (via zproxy → CentralQuery)
+```
+curl -sf http://195.201.43.82:30980/static/performance/query/visualization.js | head -3
+```
+Result: JavaScript content ✓
+
+zproxy routes `/static/performance/*` to `centralquery:8888`.
+Performance graphs will load in the UI.
 
 ---
 
@@ -155,6 +170,10 @@ the command or the tool exits with `EOFError: EOF when reading a line`.
 | zenjobs | Deployment | Stateless worker |
 | zenactiond | Deployment | Stateless, single instance |
 | zope | Deployment | Stateless (ZODB in MariaDB, var on PVC) |
+| metricconsumer | Deployment | Stateless JVM service |
+| centralquery | Deployment | Stateless JVM service |
+| metricshipper | Deployment | Stateless Go/supervisord process |
+| zproxy | Deployment | Stateless nginx reverse proxy |
 
 ---
 
@@ -215,23 +234,28 @@ MetricReporter.py reads this env var to know where to POST daemon metrics. Witho
 
 ## Known Gaps (Future Work)
 
-### 1. visualization.js returns 404 via NodePort
-`GET http://<node>:30980/static/performance/query/visualization.js` returns 404.
-Zope does not proxy `/static/performance/query/*` — that path is served by CentralQuery on port 8888. Requires a zproxy (nginx) deployment to route:
-- `/static/performance/query/*` → `centralquery:8888`
-- All other requests → `zope:9080`
-
-NodePort 30980 currently points directly at Zope; performance graphs in the UI will not load until zproxy is deployed.
-
-### 2. Collector metric pipeline not yet deployed
+### 1. Collector metric pipeline not yet deployed
 The collector tier needs its own MetricShipper that reads from `collectorredis.zenoss.svc.cluster.local` (not the central `redis`) and forwards to MetricConsumer. The `metricshipper.yaml` key in `zenoss-config` configures this collector-tier shipper. It will be deployed alongside the collector daemon manifests (zenping, zminion, etc.).
 
-### 3. Solr Phase 2 check requires wt=json
-The `ensure-solr-collection` init container Phase 2 query polls Solr for `"status":0`. Solr returns XML by default — the grep match only works if `&wt=json` is appended to the query URL. This was discovered during a rolling restart and is now fixed in `zope.yaml`.
+---
+
+## Resolved Issues
+
+### visualization.js (RESOLVED — zproxy deployed)
+NodePort 30980 previously pointed directly at Zope; `/static/performance/query/*` was not
+proxied. Fixed by deploying zproxy as the external entry point (NodePort 30980 moved from
+zope Service to zproxy Service). zproxy routes `/static/performance/*` → `centralquery:8888`.
+
+### Solr Phase 2 check wt=json (RESOLVED — fixed in zope.yaml)
+`ensure-solr-collection` Phase 2 query now includes `&wt=json` to force JSON output.
+Solr's default XML response caused `grep -q '"status":0'` to never match, leaving
+the init container polling indefinitely on rolling restarts.
 
 ---
 
 ## Cluster State After Platform Tier
+
+**Total: 20 pods (8 infrastructure + 12 platform)**
 
 | Pod | Status | Tier |
 |---|---|---|
@@ -250,4 +274,8 @@ The `ensure-solr-collection` init container Phase 2 query polls Solr for `"statu
 | zenhubworker-1 | 1/1 Running | resmgr |
 | zenjobs-* | 1/1 Running | resmgr |
 | zenactiond-* | 1/1 Running | resmgr |
+| metricconsumer-* | 1/1 Running | resmgr |
+| centralquery-* | 1/1 Running | resmgr |
+| metricshipper-* | 1/1 Running | resmgr |
 | zope-* | 1/1 Running | frontend |
+| zproxy-* | 1/1 Running | frontend |
