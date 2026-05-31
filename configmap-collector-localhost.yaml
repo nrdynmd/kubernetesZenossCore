@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zenoss-collector-config
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    tier: collector
+data:
+  ZENHUB_HOST: "zenhub.zenoss.svc.cluster.local"
+  ZENHUB_PORT: "8789"
+  CONTROLPLANE_CONSUMER_URL: "http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store"
+  COLLECTOR_NAME: "localhost"
+
+  # MetricShipper config for the collector-tier buffer.
+  # Reads from collectorredis (per-collector metric buffer) and forwards
+  # to the central MetricConsumer via WebSocket.
+  # Mounted at /opt/zenoss/etc/metricshipper/metricshipper.yaml via subPath.
+  metricshipper.yaml: |
+    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
+    consumerurl: ws://metricconsumer.zenoss.svc.cluster.local:8443/ws/metrics/store
+    readers: 2
+    writers: 1

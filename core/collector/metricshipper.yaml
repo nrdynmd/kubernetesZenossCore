@@ -1,0 +1,159 @@
+# metricshipper — collector-tier metric forwarder
+#
+# CC Command: su - zenoss -c "cd /opt/zenoss && /bin/supervisord -n -c etc/metricshipper/supervisord.conf"
+# Translated: drop su (runAsUser: 1337 at pod level), call supervisord directly.
+#
+# Reads metrics from collectorredis (list key: metrics2) and forwards to
+# central MetricConsumer via WebSocket. This is the per-collector MetricShipper,
+# distinct from the platform-tier metricshipper (which reads from central redis).
+#
+# Config override: metricshipper.yaml key from zenoss-collector-config ConfigMap,
+# mounted at /opt/zenoss/etc/metricshipper/metricshipper.yaml via subPath.
+#
+# PATH must include /opt/zenoss/bin so supervisord can exec 'metricshipper'
+# (bare command name used in metricshipper_supervisor.conf).
+# CC used 'su - zenoss' which sourced the zenoss profile adding /opt/zenoss/bin.
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metricshipper-collector
+  namespace: zenoss
+  labels:
+    app: metricshipper-collector
+    tier: collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: metricshipper-collector
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: metricshipper-collector
+        tier: collector
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: metricshipper-collector
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        - name: wait-for-collectorredis
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for collectorredis port 6379..."
+              until nc -z collectorredis.zenoss.svc.cluster.local 6379 2>/dev/null; do
+                echo "  collectorredis not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "collectorredis ready."
+
+        - name: wait-for-metricconsumer
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for MetricConsumer port 8443..."
+              until nc -z metricconsumer.zenoss.svc.cluster.local 8443 2>/dev/null; do
+                echo "  MetricConsumer not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "MetricConsumer ready."
+
+      containers:
+        - name: metricshipper-collector
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          # CC Command: su - zenoss -c "cd /opt/zenoss && supervisord -n -c etc/metricshipper/supervisord.conf"
+          # runAsUser: 1337 (zenoss) at pod level — drop su, call directly.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              cd /opt/zenoss && exec /bin/supervisord -n -c etc/metricshipper/supervisord.conf
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+            - name: PATH
+              value: /opt/zenoss/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            - name: CONTROLPLANE_CONSUMER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CONTROLPLANE_CONSUMER_URL
+          volumeMounts:
+            # Override metricshipper.yaml with collector-tier config
+            # (collectorredis → metricconsumer, not central redis → metricconsumer)
+            - name: collector-config
+              mountPath: /opt/zenoss/etc/metricshipper/metricshipper.yaml
+              subPath: metricshipper.yaml
+            - name: logs
+              mountPath: /opt/zenoss/log
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "pgrep -f 'metricshipper -c' > /dev/null"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "pgrep -f 'metricshipper -c' > /dev/null"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 3
+
+      volumes:
+        - name: collector-config
+          configMap:
+            name: zenoss-collector-config
+        - name: logs
+          emptyDir: {}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: metricshipper-collector-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app: metricshipper-collector

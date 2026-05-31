@@ -1,0 +1,193 @@
+# zenping — ICMP ping collector daemon
+#
+# CC Command: su - zenoss -c "/opt/zenoss/bin/zenping run -c --logfileonly --monitor localhost"
+# Translated: drop su (runAsUser: 1337), call binary directly with env vars from
+# zenoss-collector-config ConfigMap.
+#
+# --monitor ${COLLECTOR_NAME}: identifies this collector to ZenHub.
+#   Devices assigned to the "localhost" collector are managed by this instance.
+# --logfileonly: writes to /opt/zenoss/log/zenping.log (not stdout).
+#   Use: kubectl exec -n zenoss <pod> -- tail -f /opt/zenoss/log/zenping.log
+# -c: run in continuous cycle mode (not daemon background mode).
+#
+# ZenHub connection: uses --hubhost/--hubport flags from zenoss-collector-config,
+# overriding any global.conf values. This makes the collector tier self-contained
+# and independently configurable.
+#
+# global.conf is mounted from zenoss-config for AMQP/ZODB settings needed
+# for event posting and other framework operations.
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zenping
+  namespace: zenoss
+  labels:
+    app: zenping
+    tier: collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zenping
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: zenping
+        tier: collector
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: zenping
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # -----------------------------------------------------------------------
+        # wait-for-zenhub
+        # zenping connects to ZenHub on startup to receive its device list.
+        # Without this gate it retries every 30s until it connects, which is
+        # acceptable but generates noisy connection-refused log entries.
+        # -----------------------------------------------------------------------
+        - name: wait-for-zenhub
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for ZenHub port 8789..."
+              until nc -z zenhub.zenoss.svc.cluster.local 8789 2>/dev/null; do
+                echo "  ZenHub not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "ZenHub ready."
+
+        # -----------------------------------------------------------------------
+        # wait-for-collectorredis
+        # zenping posts metrics to collectorredis. Without collectorredis running,
+        # MetricReporter.py accumulates metrics in memory until it can connect.
+        # Wait here to avoid startup noise.
+        # -----------------------------------------------------------------------
+        - name: wait-for-collectorredis
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for collectorredis port 6379..."
+              until nc -z collectorredis.zenoss.svc.cluster.local 6379 2>/dev/null; do
+                echo "  collectorredis not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "collectorredis ready."
+
+      containers:
+        - name: zenping
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          # CC Command: su - zenoss -c "/opt/zenoss/bin/zenping run -c --logfileonly --monitor localhost"
+          # Translated: drop su, use env vars from zenoss-collector-config.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              exec /opt/zenoss/bin/zenping run -c --logfileonly \
+                --hubhost ${ZENHUB_HOST} \
+                --hubport ${ZENHUB_PORT} \
+                --monitor ${COLLECTOR_NAME}
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+            - name: ZENOSS_DAEMON
+              value: "1"
+            - name: ZENHUB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: ZENHUB_HOST
+            - name: ZENHUB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: ZENHUB_PORT
+            - name: COLLECTOR_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: COLLECTOR_NAME
+            - name: CONTROLPLANE_CONSUMER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CONTROLPLANE_CONSUMER_URL
+          volumeMounts:
+            - name: global-conf
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+            - name: logs
+              mountPath: /opt/zenoss/log
+          readinessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zenping.py
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zenping.py
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            failureThreshold: 4
+
+      volumes:
+        - name: global-conf
+          configMap:
+            name: zenoss-config
+            items:
+              - key: global.conf
+                path: global.conf
+        - name: logs
+          emptyDir: {}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zenping-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app: zenping

@@ -1,0 +1,152 @@
+# collectorredis — per-collector metric buffer (Redis)
+#
+# Named collectorredis to distinguish from the central redis (infrastructure tier).
+# Collector daemons (zenping, zenpython, etc.) post metrics here via MetricReporter.
+# MetricShipper reads from this list and forwards to the central MetricConsumer.
+#
+# Redis key pattern: database 0, list key "metrics2"
+# (matches redisurl: redis://collectorredis:6379/0/metrics2)
+#
+# Image: redis:7-alpine (official image — no Zenoss-specific code needed)
+# Port: 6379
+# PVC: 1Gi (metric buffer — loses data on PVC delete, not on pod restart)
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: collectorredis
+  namespace: zenoss
+  labels:
+    app: collectorredis
+    tier: collector
+spec:
+  type: ClusterIP
+  selector:
+    app: collectorredis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: collectorredis-headless
+  namespace: zenoss
+  labels:
+    app: collectorredis
+    tier: collector
+spec:
+  clusterIP: None
+  selector:
+    app: collectorredis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: collectorredis-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app: collectorredis
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: collectorredis
+  namespace: zenoss
+  labels:
+    app: collectorredis
+    tier: collector
+spec:
+  serviceName: collectorredis-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: collectorredis
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: collectorredis
+        tier: collector
+    spec:
+      terminationGracePeriodSeconds: 30
+      enableServiceLinks: false
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: collectorredis
+                topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: collectorredis
+          image: redis:7-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - redis-server
+            - --bind
+            - "0.0.0.0"
+            - --appendonly
+            - "yes"
+            - --maxmemory
+            - "256mb"
+            - --maxmemory-policy
+            - "allkeys-lru"
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "320Mi"
+              cpu: "500m"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            failureThreshold: 3
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app: collectorredis
+          tier: collector
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

@@ -1,0 +1,49 @@
+# Example ConfigMap for a remote collector deployment.
+# Copy this file, fill in the values for the target collector, and rename
+# to configmap-collector-<collector-name>.yaml before applying.
+#
+# For a remote collector (running outside the central Kubernetes cluster),
+# ZENHUB_HOST and CONTROLPLANE_CONSUMER_URL must be the externally reachable
+# addresses of the respective services (LoadBalancer IPs, NodePort addresses,
+# or ingress hostnames).
+#
+# For an in-cluster collector (localhost PoC), use configmap-collector-localhost.yaml.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zenoss-collector-config
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/part-of: zenoss
+    tier: collector
+data:
+  # DNS name or externally reachable IP/hostname of the ZenHub service.
+  # In-cluster: zenhub.zenoss.svc.cluster.local
+  # Remote collector: NodePort address or LoadBalancer IP of the zenhub Service.
+  ZENHUB_HOST: "<zenhub-host>"
+
+  # Port ZenHub listens on (Twisted PB protocol). Default: 8789.
+  # Must be accessible from the collector host.
+  ZENHUB_PORT: "8789"
+
+  # MetricConsumer endpoint for daemon health metric reporting (MetricReporter.py).
+  # In-cluster: http://metricconsumer.zenoss.svc.cluster.local:8443/api/metrics/store
+  # Remote collector: externally reachable address of the MetricConsumer Service.
+  CONTROLPLANE_CONSUMER_URL: "http://<metricconsumer-host>:8443/api/metrics/store"
+
+  # Name of this collector as registered in the Zenoss model.
+  # Devices are assigned to a collector by this name. Must be unique per collector.
+  # Corresponds to the --monitor flag passed to collector daemons.
+  COLLECTOR_NAME: "<collector-name>"
+
+  # MetricShipper configuration for the collector-tier Redis buffer.
+  # redisurl: address of this collector's collectorredis instance.
+  # consumerurl: WebSocket endpoint of the central MetricConsumer.
+  # For remote collectors, consumerurl uses the externally reachable address.
+  # Mounted at /opt/zenoss/etc/metricshipper/metricshipper.yaml via subPath.
+  metricshipper.yaml: |
+    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
+    consumerurl: ws://<metricconsumer-host>:8443/ws/metrics/store
+    readers: 2
+    writers: 1
