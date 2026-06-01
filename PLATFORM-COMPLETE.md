@@ -18,7 +18,8 @@
 | zproxy-* | 1/1 Running | 0 | zenoss/core_6.3:6.3.2_1 | frontend |
 
 All 12 platform pods (8 resmgr/frontend + 3 metrics pipeline + 1 zproxy) are 1/1 Running.
-Total cluster pod count: 20 (8 infrastructure + 12 platform).
+Total cluster pod count: 21 (9 infrastructure/data + 12 platform). Includes opentsdb-proxy
+(data tier shim — see Resolved Issues below).
 
 ---
 
@@ -230,12 +231,43 @@ MetricReporter.py reads this env var to know where to POST daemon metrics. Witho
 
 **Collector daemons** (zenping, zminion, zenpython, etc.) will get their own `CONTROLPLANE_CONSUMER_URL` when the collector-tier manifests are written. Collector metrics flow through a separate `collectorredis` → MetricShipper instance before reaching MetricConsumer.
 
+### Metrics ingestion confirmed
+
+```
+vm_rows_inserted_total{type="opentsdb"} = 758,883
+```
+
+Validated 2026-06-01. Real `ZEN_INF.*` Zenoss daemon health metrics confirmed in
+VictoriaMetrics label index. Counter was climbing at ~100K rows/minute at time of check.
+
+**Note:** MetricConsumer routes through `opentsdb-proxy` (see Resolved Issues —
+MetricConsumer zero ingestion). The proxy is a temporary shim; see Known Gaps for the
+long-term replacement path.
+
 ---
 
 ## Known Gaps (Future Work)
 
 ### 1. Collector metric pipeline not yet deployed
 The collector tier needs its own MetricShipper that reads from `collectorredis.zenoss.svc.cluster.local` (not the central `redis`) and forwards to MetricConsumer. The `metricshipper.yaml` key in `zenoss-config` configures this collector-tier shipper. It will be deployed alongside the collector daemon manifests (zenping, zminion, etc.).
+
+### 2. opentsdb-proxy shim needs long-term replacement
+`core/infrastructure/opentsdb-proxy.yaml` is a temporary TCP proxy that intercepts the
+OpenTSDB telnet `version\n` command before it reaches VictoriaMetrics. It exists because
+MetricConsumer's connection pool (`OpenTsdbClientPool`) hardcodes `setTestOnBorrow=true`
+and VictoriaMetrics does not implement the `version` command on its OpenTSDB port.
+
+**Long-term fix options (pick one):**
+- **Option A (preferred):** Switch the metric pipeline to VictoriaMetrics native Prometheus
+  remote-write API (`POST /api/v1/write` on port 8428). Removes the OpenTSDB protocol
+  dependency entirely and eliminates the proxy.
+- **Option B:** Replace the Apache Commons Pool OpenTSDB client in
+  `metric-consumer-app-0.1.7.jar` with a client that does not require `version` validation.
+  Requires a Java source change to the Zenoss metric-consumer-app project.
+
+Until one of these is done, `opentsdb-proxy` must remain deployed and the
+`opentsdb-writer`/`opentsdb-reader` Service selectors must point to it, not to
+VictoriaMetrics directly.
 
 ---
 
@@ -246,6 +278,27 @@ NodePort 30980 previously pointed directly at Zope; `/static/performance/query/*
 proxied. Fixed by deploying zproxy as the external entry point (NodePort 30980 moved from
 zope Service to zproxy Service). zproxy routes `/static/performance/*` → `centralquery:8888`.
 
+### MetricConsumer zero ingestion (RESOLVED — opentsdb-proxy deployed)
+
+`vm_rows_inserted_total{type="opentsdb"}` was stuck at 0 for 42+ hours despite MetricShipper
+reporting successful forwarding to MetricConsumer.
+
+**Root cause:** MetricConsumer's `OpenTsdbClientPool` hardcodes `setTestOnBorrow(true)` in
+Java source — no YAML config key exists to disable it. The pool validates connections by
+sending the raw TCP OpenTSDB telnet `version\n` command. VictoriaMetrics returns
+`HTTP/1.1 400 Bad Request` for `version\n` (only `put` is supported on port 4242). The pool
+marks every connection invalid and never delivers one, so no metrics are ever written.
+Config-based fixes were investigated and confirmed impossible.
+
+**Fix:** Deployed `opentsdb-proxy` (Python TCP proxy, `core/infrastructure/opentsdb-proxy.yaml`)
+that intercepts `version\n` anywhere in the client→upstream TCP stream and returns a stub
+plaintext response. All other data (`put` commands) is forwarded to VictoriaMetrics port 4242.
+The `opentsdb-writer` and `opentsdb-reader` Service selectors were updated to point to the proxy.
+
+**Validation:** `vm_rows_inserted_total{type="opentsdb"} = 758,883` confirmed 2026-06-01.
+
+**Note:** This is a temporary fix. See Known Gaps → opentsdb-proxy shim for the long-term path.
+
 ### Solr Phase 2 check wt=json (RESOLVED — fixed in zope.yaml)
 `ensure-solr-collection` Phase 2 query now includes `&wt=json` to force JSON output.
 Solr's default XML response caused `grep -q '"status":0'` to never match, leaving
@@ -255,7 +308,7 @@ the init container polling indefinitely on rolling restarts.
 
 ## Cluster State After Platform Tier
 
-**Total: 20 pods (8 infrastructure + 12 platform)**
+**Total: 21 pods (9 infrastructure/data + 12 platform)**
 
 | Pod | Status | Tier |
 |---|---|---|
@@ -267,6 +320,7 @@ the init container polling indefinitely on rolling restarts.
 | zookeeper-0 | 1/1 Running | infrastructure |
 | solr-0 | 1/1 Running | infrastructure |
 | victoriametrics-0 | 1/1 Running | data |
+| opentsdb-proxy-* | 1/1 Running | data (shim) |
 | zeneventserver-0 | 1/1 Running | resmgr |
 | zeneventd-* | 1/1 Running | resmgr |
 | zenhub-0 | 1/1 Running | resmgr |

@@ -1,32 +1,60 @@
-# opentsdb-proxy — TEMPORARY SHIM for MetricConsumer → VictoriaMetrics compatibility
+# ============================================================================
+# opentsdb-proxy — TEMPORARY SHIM — REMOVE WHEN LONG-TERM FIX IS APPLIED
+# See LONG-TERM FIX section below before making any changes to this file.
+# ============================================================================
 #
-# WHY THIS EXISTS:
-#   MetricConsumer uses an Apache Commons Pool (GenericObjectPool) to manage
-#   OpenTSDB connections. The pool is hardcoded with setTestOnBorrow(true) in
-#   OpenTsdbClientPool.java — there is no YAML config key to disable validation.
+# WHY THIS EXISTS
+# ---------------
+# MetricConsumer (metric-consumer-app-0.1.7.jar) manages OpenTSDB connections
+# using Apache Commons Pool (GenericObjectPool). The pool is hardcoded with
+# setTestOnBorrow(true) in OpenTsdbClientPool.java — there is NO YAML config
+# key to disable connection validation. This cannot be worked around in
+# configuration.yaml.
 #
-#   validateObject() calls client.checkForErrors() which first sends the OpenTSDB
-#   telnet 'version' command and reads the response. VictoriaMetrics -opentsdbListenAddr
-#   returns "HTTP/1.1 400 Bad Request" for 'version' — only 'put' is supported.
-#   The pool marks every connection invalid, so no metrics are ever written.
+# When the pool lends out a connection, validateObject() sends the OpenTSDB
+# telnet "version\n" command over the raw TCP socket and reads the response.
+# VictoriaMetrics -opentsdbListenAddr (port 4242) returns "HTTP/1.1 400 Bad
+# Request" for "version\n" — it only implements the "put" command on that
+# port. The pool treats HTTP 400 as a validation failure, marks every
+# connection invalid, and never delivers a usable connection. Result:
+# vm_rows_inserted_total{type="opentsdb"} stays at zero indefinitely.
 #
-#   The opentsdb-writer and opentsdb-reader Services now select this proxy's pods.
-#   MetricConsumer and CentralQuery see no change — still target opentsdb-writer:4242
-#   and opentsdb-reader:4242 respectively.
+# MetricConsumer also sends "version\n" multiple times per connection (during
+# both makeObject and validateObject cycles), so intercepting only the first
+# line is not enough — the entire client→upstream stream must be inspected.
 #
-# WHAT IT DOES:
-#   1. Intercepts the OpenTSDB telnet 'version' command — returns a stub plaintext
-#      response that satisfies MetricConsumer's pool validation.
-#   2. Forwards all other data (OpenTSDB 'put' commands) verbatim to
-#      victoriametrics.zenoss.svc.cluster.local:4242.
+# WHAT IT DOES
+# ------------
+# This proxy sits between MetricConsumer and VictoriaMetrics:
 #
-# LONG-TERM FIX (TODO):
-#   Replace the Apache Commons Pool OpenTSDB client in metric-consumer-app-0.1.7.jar
-#   with a client that does not require 'version' validation, OR switch the entire
-#   metric pipeline to the VictoriaMetrics native Prometheus remote-write API
-#   (port 8428, /api/v1/write). The remote-write path eliminates the OpenTSDB
-#   protocol dependency entirely and removes this shim. The shim adds a network
-#   hop and a single point of failure that the long-term approach avoids.
+#   MetricConsumer → opentsdb-writer:4242 → opentsdb-proxy → victoriametrics-0:4242
+#
+# 1. Accepts TCP connections on port 4242 (replaces VictoriaMetrics directly
+#    on the opentsdb-writer and opentsdb-reader Services).
+# 2. Reads the client→upstream byte stream line by line. Any line matching
+#    "version\n" is intercepted and answered with a stub plaintext response
+#    that satisfies the pool validator; the line is NOT forwarded upstream.
+# 3. All other lines (OpenTSDB "put" commands) are forwarded verbatim to
+#    victoriametrics-0.victoriametrics.zenoss.svc.cluster.local:4242.
+# 4. Uses lazy upstream connect: the connection to VictoriaMetrics is only
+#    opened when the first non-version line arrives. This prevents
+#    VictoriaMetrics's listener_switch from timing out on idle connections
+#    (which would cause EOF → Broken Pipe back to MetricConsumer).
+#
+# LONG-TERM FIX (TODO — remove this shim when done)
+# --------------------------------------------------
+# Option A (preferred): Switch the metric pipeline to VictoriaMetrics native
+#   Prometheus remote-write API (port 8428, POST /api/v1/write). This removes
+#   the OpenTSDB protocol dependency entirely and eliminates the shim, the
+#   extra network hop, and the single point of failure it introduces.
+#
+# Option B: Replace the Apache Commons Pool OpenTSDB client in
+#   metric-consumer-app-0.1.7.jar with a client that does not require
+#   "version" validation before writing. This is a Java source change to the
+#   Zenoss metric-consumer-app project.
+#
+# Until one of these is done, this proxy must remain deployed and the
+# opentsdb-writer / opentsdb-reader Service selectors must point here.
 
 ---
 apiVersion: v1
