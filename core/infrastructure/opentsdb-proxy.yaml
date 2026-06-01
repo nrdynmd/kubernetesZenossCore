@@ -1,0 +1,263 @@
+# opentsdb-proxy — TEMPORARY SHIM for MetricConsumer → VictoriaMetrics compatibility
+#
+# WHY THIS EXISTS:
+#   MetricConsumer uses an Apache Commons Pool (GenericObjectPool) to manage
+#   OpenTSDB connections. The pool is hardcoded with setTestOnBorrow(true) in
+#   OpenTsdbClientPool.java — there is no YAML config key to disable validation.
+#
+#   validateObject() calls client.checkForErrors() which first sends the OpenTSDB
+#   telnet 'version' command and reads the response. VictoriaMetrics -opentsdbListenAddr
+#   returns "HTTP/1.1 400 Bad Request" for 'version' — only 'put' is supported.
+#   The pool marks every connection invalid, so no metrics are ever written.
+#
+#   The opentsdb-writer and opentsdb-reader Services now select this proxy's pods.
+#   MetricConsumer and CentralQuery see no change — still target opentsdb-writer:4242
+#   and opentsdb-reader:4242 respectively.
+#
+# WHAT IT DOES:
+#   1. Intercepts the OpenTSDB telnet 'version' command — returns a stub plaintext
+#      response that satisfies MetricConsumer's pool validation.
+#   2. Forwards all other data (OpenTSDB 'put' commands) verbatim to
+#      victoriametrics.zenoss.svc.cluster.local:4242.
+#
+# LONG-TERM FIX (TODO):
+#   Replace the Apache Commons Pool OpenTSDB client in metric-consumer-app-0.1.7.jar
+#   with a client that does not require 'version' validation, OR switch the entire
+#   metric pipeline to the VictoriaMetrics native Prometheus remote-write API
+#   (port 8428, /api/v1/write). The remote-write path eliminates the OpenTSDB
+#   protocol dependency entirely and removes this shim. The shim adds a network
+#   hop and a single point of failure that the long-term approach avoids.
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opentsdb-proxy-script
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/name: opentsdb-proxy
+    tier: data
+data:
+  proxy.py: |
+    #!/usr/bin/env python3
+    """
+    TCP proxy that stubs the OpenTSDB 'version' telnet command and forwards
+    everything else to VictoriaMetrics port 4242.
+    """
+    import socket
+    import threading
+    import logging
+    import os
+    import sys
+
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
+                        format='%(asctime)s %(levelname)s %(message)s')
+    log = logging.getLogger(__name__)
+
+    LISTEN_HOST = '0.0.0.0'
+    LISTEN_PORT = int(os.environ.get('LISTEN_PORT', '4242'))
+    UPSTREAM_HOST = os.environ.get('UPSTREAM_HOST', 'victoriametrics.zenoss.svc.cluster.local')
+    UPSTREAM_PORT = int(os.environ.get('UPSTREAM_PORT', '4242'))
+
+    # Plain-text version response — NOT HTTP. Must not contain error keywords
+    # or MetricConsumer checkForErrors() will flag it as an error.
+    VERSION_RESPONSE = (
+        b'net.opentsdb version 2.4.0 '
+        b'(revision: opentsdb-proxy, built_by: opentsdb-proxy)\n'
+    )
+
+    BUFFER = 65536
+
+
+    def handle(client_sock, addr):
+        # MetricConsumer sends 'version\n' on the same socket multiple times:
+        # once during makeObject() and again during validateObject(). Both must
+        # be intercepted. A simple first-line check is not enough — the proxy
+        # must intercept 'version\n' anywhere in the client→upstream stream.
+        #
+        # Two threads per connection:
+        #   t_forward: client→upstream, protocol-aware (intercepts version)
+        #   t_reverse: upstream→client, plain relay (VM error responses, if any)
+        #
+        # upstream_connected Event + upstream_holder let t_reverse wait until
+        # t_forward has actually opened the upstream connection.
+
+        upstream_connected = threading.Event()
+        upstream_holder = [None]
+
+        def forward_to_upstream():
+            buf = b''
+            try:
+                while True:
+                    chunk = client_sock.recv(BUFFER)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b'\n' in buf:
+                        line_end = buf.index(b'\n') + 1
+                        line = buf[:line_end]
+                        buf = buf[line_end:]
+                        if line.strip() == b'version':
+                            log.info('version from %s — stub', addr)
+                            client_sock.sendall(VERSION_RESPONSE)
+                        else:
+                            if upstream_holder[0] is None:
+                                log.info('upstream connect for %s', addr)
+                                upstream_holder[0] = socket.create_connection(
+                                    (UPSTREAM_HOST, UPSTREAM_PORT), timeout=5)
+                                upstream_connected.set()
+                            upstream_holder[0].sendall(line)
+            except OSError as e:
+                log.debug('forward_to_upstream %s ended: %s', addr, e)
+            finally:
+                if upstream_holder[0]:
+                    try:
+                        upstream_holder[0].shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                try:
+                    client_sock.close()
+                except OSError:
+                    pass
+
+        def forward_to_client():
+            # Wait up to 60 s for the first real put to trigger upstream connect.
+            if not upstream_connected.wait(timeout=60):
+                log.debug('no upstream within 60s for %s, closing', addr)
+                return
+            upstream = upstream_holder[0]
+            try:
+                while True:
+                    data = upstream.recv(BUFFER)
+                    if not data:
+                        break
+                    client_sock.sendall(data)
+            except OSError as e:
+                log.debug('forward_to_client %s ended: %s', addr, e)
+            finally:
+                try:
+                    client_sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+        t1 = threading.Thread(target=forward_to_upstream, daemon=True)
+        t2 = threading.Thread(target=forward_to_client, daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+
+    def main():
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((LISTEN_HOST, LISTEN_PORT))
+        server.listen(100)
+        log.info('opentsdb-proxy listening %s:%s → %s:%s',
+                 LISTEN_HOST, LISTEN_PORT, UPSTREAM_HOST, UPSTREAM_PORT)
+        while True:
+            client_sock, addr = server.accept()
+            log.info('new connection from %s', addr)
+            threading.Thread(target=handle, args=(client_sock, addr), daemon=True).start()
+
+
+    if __name__ == '__main__':
+        main()
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opentsdb-proxy
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/name: opentsdb-proxy
+    tier: data
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opentsdb-proxy
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: opentsdb-proxy
+        tier: data
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+
+      initContainers:
+        - name: wait-for-victoriametrics
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until nc -z victoriametrics-0.victoriametrics.zenoss.svc.cluster.local 4242 2>/dev/null; do
+                echo "waiting for victoriametrics-0:4242..."; sleep 5
+              done
+
+      containers:
+        - name: opentsdb-proxy
+          image: python:3.11-slim
+          command:
+            - python3
+            - /app/proxy.py
+          env:
+            - name: LISTEN_PORT
+              value: "4242"
+            # Use StatefulSet pod DNS to reach VictoriaMetrics port 4242 directly.
+            # The 'victoriametrics' ClusterIP Service only exposes port 8428.
+            # Pod DNS bypasses the Service VIP and connects to the pod directly.
+            - name: UPSTREAM_HOST
+              value: victoriametrics-0.victoriametrics.zenoss.svc.cluster.local
+            - name: UPSTREAM_PORT
+              value: "4242"
+          ports:
+            - name: opentsdb
+              containerPort: 4242
+          volumeMounts:
+            - name: script
+              mountPath: /app
+          readinessProbe:
+            tcpSocket:
+              port: 4242
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: 4242
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+
+      volumes:
+        - name: script
+          configMap:
+            name: opentsdb-proxy-script
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: opentsdb-proxy-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opentsdb-proxy

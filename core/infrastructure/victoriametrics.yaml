@@ -30,6 +30,8 @@
 
 ---
 # opentsdb-writer: used by metric-consumer for metric ingestion
+# Selector points to opentsdb-proxy, not VictoriaMetrics directly.
+# See core/infrastructure/opentsdb-proxy.yaml for why.
 apiVersion: v1
 kind: Service
 metadata:
@@ -40,7 +42,7 @@ metadata:
     tier: data
 spec:
   selector:
-    app: victoriametrics
+    app.kubernetes.io/name: opentsdb-proxy
   ports:
     - name: opentsdb
       port: 4242
@@ -48,6 +50,8 @@ spec:
 
 ---
 # opentsdb-reader: used by central-query for metric reads
+# Selector points to opentsdb-proxy, not VictoriaMetrics directly.
+# See core/infrastructure/opentsdb-proxy.yaml for why.
 apiVersion: v1
 kind: Service
 metadata:
@@ -58,7 +62,7 @@ metadata:
     tier: data
 spec:
   selector:
-    app: victoriametrics
+    app.kubernetes.io/name: opentsdb-proxy
   ports:
     - name: opentsdb
       port: 4242
