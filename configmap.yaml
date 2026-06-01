@@ -289,7 +289,7 @@ data:
   # Mounted in core/platform/metricshipper.yaml pods.
   # -----------------------------------------------------------------------
   metricshipper-platform.yaml: |
-    redisurl: redis://redis.zenoss.svc.cluster.local:6379/0/metrics2
+    redisurl: redis://redis.zenoss.svc.cluster.local:6379/0/metrics
     consumerurl: ws://metricconsumer.zenoss.svc.cluster.local:8443/ws/metrics/store
     readers: 2
     writers: 1
