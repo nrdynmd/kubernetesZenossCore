@@ -41,11 +41,11 @@ metadata:
   name: zope
   namespace: zenoss
   labels:
-    app: zope
+    app.kubernetes.io/name: zope
     tier: frontend
 spec:
   selector:
-    app: zope
+    app.kubernetes.io/name: zope
   type: ClusterIP   # NodePort moved to zproxy (external entry point)
   ports:
     - name: http
@@ -62,7 +62,7 @@ spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app: zope
+      app.kubernetes.io/name: zope
 
 ---
 apiVersion: v1
@@ -71,7 +71,7 @@ metadata:
   name: zope-var
   namespace: zenoss
   labels:
-    app: zope
+    app.kubernetes.io/name: zope
     tier: frontend
 spec:
   accessModes: ["ReadWriteOnce"]
@@ -86,17 +86,17 @@ metadata:
   name: zope
   namespace: zenoss
   labels:
-    app: zope
+    app.kubernetes.io/name: zope
     tier: frontend
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: zope
+      app.kubernetes.io/name: zope
   template:
     metadata:
       labels:
-        app: zope
+        app.kubernetes.io/name: zope
         tier: frontend
     spec:
       securityContext:
@@ -113,7 +113,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zope
+                    app.kubernetes.io/name: zope
                 topologyKey: kubernetes.io/hostname
 
       initContainers:

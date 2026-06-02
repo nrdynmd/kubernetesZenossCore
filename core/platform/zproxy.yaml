@@ -34,11 +34,11 @@ metadata:
   name: zproxy
   namespace: zenoss
   labels:
-    app: zproxy
+    app.kubernetes.io/name: zproxy
     tier: frontend
 spec:
   selector:
-    app: zproxy
+    app.kubernetes.io/name: zproxy
   type: NodePort
   ports:
     - name: http
@@ -56,7 +56,7 @@ spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app: zproxy
+      app.kubernetes.io/name: zproxy
 
 ---
 apiVersion: apps/v1
@@ -65,17 +65,17 @@ metadata:
   name: zproxy
   namespace: zenoss
   labels:
-    app: zproxy
+    app.kubernetes.io/name: zproxy
     tier: frontend
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: zproxy
+      app.kubernetes.io/name: zproxy
   template:
     metadata:
       labels:
-        app: zproxy
+        app.kubernetes.io/name: zproxy
         tier: frontend
     spec:
       securityContext:
@@ -92,7 +92,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zproxy
+                    app.kubernetes.io/name: zproxy
                 topologyKey: kubernetes.io/hostname
 
       initContainers:

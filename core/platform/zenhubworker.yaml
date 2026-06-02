@@ -13,20 +13,20 @@ metadata:
   name: zenhubworker
   namespace: zenoss
   labels:
-    app: zenhubworker
+    app.kubernetes.io/name: zenhubworker
     tier: resmgr
 spec:
   serviceName: zenhubworker-headless
   replicas: 2
   selector:
     matchLabels:
-      app: zenhubworker
+      app.kubernetes.io/name: zenhubworker
   updateStrategy:
     type: RollingUpdate
   template:
     metadata:
       labels:
-        app: zenhubworker
+        app.kubernetes.io/name: zenhubworker
         tier: resmgr
     spec:
       enableServiceLinks: false
@@ -41,7 +41,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zenhubworker
+                    app.kubernetes.io/name: zenhubworker
                 topologyKey: kubernetes.io/hostname
       initContainers:
         - name: wait-for-zenhub
@@ -184,12 +184,12 @@ metadata:
   name: zenhubworker-headless
   namespace: zenoss
   labels:
-    app: zenhubworker
+    app.kubernetes.io/name: zenhubworker
     tier: resmgr
 spec:
   clusterIP: None
   selector:
-    app: zenhubworker
+    app.kubernetes.io/name: zenhubworker
   ports:
     - name: placeholder
       port: 80
@@ -205,7 +205,7 @@ spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app: zenhubworker
+      app.kubernetes.io/name: zenhubworker
 
 ---
 apiVersion: policy/v1
@@ -217,5 +217,5 @@ spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app: zenhubworker
+      app.kubernetes.io/name: zenhubworker
 

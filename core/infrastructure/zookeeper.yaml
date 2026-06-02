@@ -27,11 +27,11 @@ metadata:
   name: zookeeper
   namespace: zenoss
   labels:
-    app: zookeeper
+    app.kubernetes.io/name: zookeeper
     tier: infrastructure
 spec:
   selector:
-    app: zookeeper
+    app.kubernetes.io/name: zookeeper
   ports:
     - name: client
       port: 2181
@@ -54,7 +54,7 @@ spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app: zookeeper
+      app.kubernetes.io/name: zookeeper
 
 ---
 apiVersion: apps/v1
@@ -63,7 +63,7 @@ metadata:
   name: zookeeper
   namespace: zenoss
   labels:
-    app: zookeeper
+    app.kubernetes.io/name: zookeeper
     tier: infrastructure
 spec:
   serviceName: zookeeper
@@ -72,11 +72,11 @@ spec:
     type: RollingUpdate
   selector:
     matchLabels:
-      app: zookeeper
+      app.kubernetes.io/name: zookeeper
   template:
     metadata:
       labels:
-        app: zookeeper
+        app.kubernetes.io/name: zookeeper
         tier: infrastructure
     spec:
       terminationGracePeriodSeconds: 30
@@ -89,7 +89,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zookeeper
+                    app.kubernetes.io/name: zookeeper
                 topologyKey: kubernetes.io/hostname
 
       containers:

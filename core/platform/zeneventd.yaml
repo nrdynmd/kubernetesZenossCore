@@ -11,13 +11,13 @@ metadata:
   name: zeneventd
   namespace: zenoss
   labels:
-    app: zeneventd
+    app.kubernetes.io/name: zeneventd
     tier: resmgr
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: zeneventd
+      app.kubernetes.io/name: zeneventd
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -26,7 +26,7 @@ spec:
   template:
     metadata:
       labels:
-        app: zeneventd
+        app.kubernetes.io/name: zeneventd
         tier: resmgr
     spec:
       enableServiceLinks: false
@@ -41,7 +41,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zeneventd
+                    app.kubernetes.io/name: zeneventd
                 topologyKey: kubernetes.io/hostname
       initContainers:
         # Wait for zeneventserver to be answering
@@ -148,5 +148,5 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: zeneventd
+      app.kubernetes.io/name: zeneventd
 

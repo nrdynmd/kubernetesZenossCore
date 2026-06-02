@@ -10,20 +10,20 @@ metadata:
   name: zeneventserver
   namespace: zenoss
   labels:
-    app: zeneventserver
+    app.kubernetes.io/name: zeneventserver
     tier: resmgr
 spec:
   serviceName: zeneventserver-headless
   replicas: 1
   selector:
     matchLabels:
-      app: zeneventserver
+      app.kubernetes.io/name: zeneventserver
   updateStrategy:
     type: RollingUpdate
   template:
     metadata:
       labels:
-        app: zeneventserver
+        app.kubernetes.io/name: zeneventserver
         tier: resmgr
     spec:
       enableServiceLinks: false
@@ -38,7 +38,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zeneventserver
+                    app.kubernetes.io/name: zeneventserver
                 topologyKey: kubernetes.io/hostname
       initContainers:
         # Wait for MariaDB — prereq from CC manifest:
@@ -174,7 +174,7 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: zeneventserver
+      app.kubernetes.io/name: zeneventserver
 
 ---
 apiVersion: v1
@@ -183,11 +183,11 @@ metadata:
   name: zeneventserver
   namespace: zenoss
   labels:
-    app: zeneventserver
+    app.kubernetes.io/name: zeneventserver
     tier: resmgr
 spec:
   selector:
-    app: zeneventserver
+    app.kubernetes.io/name: zeneventserver
   ports:
     - name: http
       port: 8084
@@ -201,12 +201,12 @@ metadata:
   name: zeneventserver-headless
   namespace: zenoss
   labels:
-    app: zeneventserver
+    app.kubernetes.io/name: zeneventserver
     tier: resmgr
 spec:
   clusterIP: None
   selector:
-    app: zeneventserver
+    app.kubernetes.io/name: zeneventserver
   ports:
     - name: http
       port: 8084

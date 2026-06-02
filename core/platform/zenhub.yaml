@@ -11,20 +11,20 @@ metadata:
   name: zenhub
   namespace: zenoss
   labels:
-    app: zenhub
+    app.kubernetes.io/name: zenhub
     tier: resmgr
 spec:
   serviceName: zenhub-headless
   replicas: 1
   selector:
     matchLabels:
-      app: zenhub
+      app.kubernetes.io/name: zenhub
   updateStrategy:
     type: RollingUpdate
   template:
     metadata:
       labels:
-        app: zenhub
+        app.kubernetes.io/name: zenhub
         tier: resmgr
     spec:
       enableServiceLinks: false
@@ -39,7 +39,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app: zenhub
+                    app.kubernetes.io/name: zenhub
                 topologyKey: kubernetes.io/hostname
       initContainers:
         # Wait for MariaDB (zodb database)
@@ -198,7 +198,7 @@ spec:
   minAvailable: 0
   selector:
     matchLabels:
-      app: zenhub
+      app.kubernetes.io/name: zenhub
 
 ---
 apiVersion: v1
@@ -207,11 +207,11 @@ metadata:
   name: zenhub
   namespace: zenoss
   labels:
-    app: zenhub
+    app.kubernetes.io/name: zenhub
     tier: resmgr
 spec:
   selector:
-    app: zenhub
+    app.kubernetes.io/name: zenhub
   ports:
     - name: pb
       port: 8789
@@ -229,12 +229,12 @@ metadata:
   name: zenhub-headless
   namespace: zenoss
   labels:
-    app: zenhub
+    app.kubernetes.io/name: zenhub
     tier: resmgr
 spec:
   clusterIP: None
   selector:
-    app: zenhub
+    app.kubernetes.io/name: zenhub
   ports:
     - name: pb
       port: 8789
