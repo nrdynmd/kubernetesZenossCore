@@ -159,6 +159,67 @@ After editing a ConfigMap:
 
 ---
 
+## Collector Design Principles
+
+### Every collector pod must mount global.conf from zenoss-collector-config
+
+Collector daemons (zenping, zminion, zenpython, etc.) must mount their
+`global.conf` from the `zenoss-collector-config` ConfigMap, **not** from the
+platform `zenoss-config` ConfigMap. The collector ConfigMap overrides
+`redis-host` and `redis-url` to point to `collectorredis` instead of the
+central `redis`.
+
+Failing to do this causes collector daemons to write all metrics (device
+performance data and daemon health metrics) directly to central redis,
+bypassing the per-collector `collectorredis` buffer. This breaks collector
+isolation: the platform MetricShipper must then drain all collector metrics,
+and the collector MetricShipper reads an empty queue.
+
+**Required pattern in every collector pod spec:**
+
+```yaml
+volumes:
+  - name: global-conf
+    configMap:
+      name: zenoss-collector-config
+      items:
+        - key: global.conf
+          path: global.conf
+```
+
+The `zenoss-collector-config` ConfigMap contains a `global.conf` key with
+the full global.conf content, differing from the platform version only in
+the redis lines:
+
+```
+redis-host collectorredis.zenoss.svc.cluster.local
+redis-port 6379
+redis-url redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics
+```
+
+### Collector metric pipeline isolation
+
+Each collector host has its own redis buffer (`collectorredis`) and its own
+MetricShipper instance. This isolates collector metric queuing from the
+platform tier and allows each collector to scale independently.
+
+The intended data path is:
+
+```
+collector daemon → collectorredis (metrics list)
+                       ↓
+              MetricShipper(collector)
+                       ↓
+               MetricConsumer (WebSocket)
+                       ↓
+              opentsdb-proxy → VictoriaMetrics
+```
+
+The platform MetricShipper reads only from central redis (platform daemon
+health metrics). The two pipelines never share a queue.
+
+---
+
 ## Startup Ordering Principles
 
 ### initContainers implement all prereqs

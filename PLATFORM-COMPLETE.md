@@ -229,16 +229,18 @@ CONTROLPLANE_CONSUMER_URL=http://metricconsumer.zenoss.svc.cluster.local:8443/ap
 
 MetricReporter.py reads this env var to know where to POST daemon metrics. Without it, daemons default to `http://localhost:22350` which is unreachable and generates connection errors in the log.
 
-**Collector daemons** (zenping, zminion, zenpython, etc.) will get their own `CONTROLPLANE_CONSUMER_URL` when the collector-tier manifests are written. Collector metrics flow through a separate `collectorredis` → MetricShipper instance before reaching MetricConsumer.
+**Collector daemons** (zenping) have `CONTROLPLANE_CONSUMER_URL` set in `zenoss-collector-config`. Collector metrics flow through `collectorredis` → `MetricShipper(collector)` → MetricConsumer → VictoriaMetrics. See Resolved Issues — Collector metric pipeline.
 
 ### Metrics ingestion confirmed
 
 ```
-vm_rows_inserted_total{type="opentsdb"} = 758,883
+vm_rows_inserted_total{type="opentsdb"} = 4,269,839
 ```
 
-Validated 2026-06-01. Real `ZEN_INF.*` Zenoss daemon health metrics confirmed in
-VictoriaMetrics label index. Counter was climbing at ~100K rows/minute at time of check.
+Validated 2026-06-02. All 5 pong metrics (`pong_rtt_avg`, `pong_rtt_min`, `pong_rtt_max`,
+`pong_rtt_stddev`, `pong_rtt_losspct`) confirmed flowing through the collector pipeline:
+`collectorredis → MetricShipper(collector) → MetricConsumer → opentsdb-proxy → VictoriaMetrics`.
+CentralQuery returns data for device graphs with HTTP 200 (no NPE).
 
 **Note:** MetricConsumer routes through `opentsdb-proxy` (see Resolved Issues —
 MetricConsumer zero ingestion). The proxy is a temporary shim; see Known Gaps for the
@@ -248,8 +250,7 @@ long-term replacement path.
 
 ## Known Gaps (Future Work)
 
-### 1. Collector metric pipeline not yet deployed
-The collector tier needs its own MetricShipper that reads from `collectorredis.zenoss.svc.cluster.local` (not the central `redis`) and forwards to MetricConsumer. The `metricshipper.yaml` key in `zenoss-config` configures this collector-tier shipper. It will be deployed alongside the collector daemon manifests (zenping, zminion, etc.).
+### 1. ~~Collector metric pipeline not yet deployed~~ RESOLVED — see Resolved Issues
 
 ### 2. opentsdb-proxy shim needs long-term replacement
 `core/infrastructure/opentsdb-proxy.yaml` is a temporary TCP proxy that intercepts the
@@ -298,6 +299,31 @@ The `opentsdb-writer` and `opentsdb-reader` Service selectors were updated to po
 **Validation:** `vm_rows_inserted_total{type="opentsdb"} = 758,883` confirmed 2026-06-01.
 
 **Note:** This is a temporary fix. See Known Gaps → opentsdb-proxy shim for the long-term path.
+
+### Collector metric pipeline (RESOLVED — 2026-06-02)
+
+Collector daemons (zenping) were writing metrics to central redis instead of
+`collectorredis`, bypassing the per-collector buffer and leaving the collector
+MetricShipper reading an empty queue.
+
+**Root cause:** `zenping.yaml` mounted `global.conf` from the platform
+`zenoss-config` ConfigMap, which has `redis-url` pointing to central redis.
+
+**Fix:**
+- Added `global.conf` key to `zenoss-collector-config` with `redis-host`/`redis-url`
+  pointing to `collectorredis.zenoss:6379/0/metrics`.
+- Updated `zenping.yaml` to mount `global.conf` from `zenoss-collector-config`
+  instead of `zenoss-config`.
+- Fixed `metricshipper.yaml` in `zenoss-collector-config` from `redisurl .../metrics2`
+  to `redisurl .../metrics` (write/read key mismatch that would have prevented draining).
+
+**Validation (2026-06-02):**
+- `zenping global.conf`: `redis-host collectorredis.zenoss.svc.cluster.local` ✓
+- `central redis LLEN metrics`: stays 0 (zenping no longer writes there) ✓
+- `collectorredis LLEN metrics`: drains to 0 (MetricShipper consuming) ✓
+- Collector MetricShipper: `totalIncoming=595, totalOutgoing=595, errors=0` ✓
+- All 5 pong metrics confirmed in VictoriaMetrics with fresh timestamps ✓
+- CentralQuery: 40 datapoints returned for 10-min pong_rtt_avg window, HTTP 200 ✓
 
 ### Solr Phase 2 check wt=json (RESOLVED — fixed in zope.yaml)
 `ensure-solr-collection` Phase 2 query now includes `&wt=json` to force JSON output.
