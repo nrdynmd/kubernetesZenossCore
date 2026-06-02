@@ -178,7 +178,7 @@ spec:
       volumes:
         - name: global-conf
           configMap:
-            name: zenoss-config
+            name: zenoss-collector-config
             items:
               - key: global.conf
                 path: global.conf

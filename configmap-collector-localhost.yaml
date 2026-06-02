@@ -13,12 +13,63 @@ data:
   CONTROLPLANE: "1"
   COLLECTOR_NAME: "localhost"
 
+  # global.conf override for collector pods.
+  # Replaces the platform global.conf (from zenoss-config) with a version that
+  # routes redis writes to collectorredis instead of central redis.
+  # Mounted at /opt/zenoss/etc/global.conf via subPath in each collector pod.
+  global.conf: |
+    # Generated for Kubernetes deployment — collector override
+    # redis-host/redis-url point to collectorredis so daemon health metrics
+    # and device performance metrics (RedisListPublisher) go to the
+    # per-collector buffer, not the central redis queue.
+    amqphost rabbitmq.zenoss.svc.cluster.local
+    amqpport 5672
+    amqpuser zenoss
+    amqppassword zenoss
+    amqpvhost /zenoss
+    amqpadminport 15672
+    amqpadminusessl 0
+    amqpusessl 0
+    hubhost zenhub.zenoss.svc.cluster.local
+    mysqluser zenoss
+    mysqlpasswd zenoss
+    mysqldb zodb
+    redis-host collectorredis.zenoss.svc.cluster.local
+    redis-port 6379
+    redis-url redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics
+    solr-servers solr.zenoss.svc.cluster.local:8983
+    zodb-host mariadb.zenoss.svc.cluster.local
+    zodb-port 3306
+    zodb-user zenoss
+    zodb-password zenoss
+    zodb-admin-password
+    zodb-db zodb
+    zodb-db-type mysql
+    zodb-admin-user root
+    zodb-cacheservers memcached.zenoss.svc.cluster.local:11211
+    zodb-cachesize 1000
+    zodb-cache-max-object-size 1048576
+    zep-host mariadb.zenoss.svc.cluster.local
+    zep-port 3306
+    zep-uri http://zeneventserver.zenoss.svc.cluster.local:8084
+    zep-user zenoss
+    zep-db zenoss_zep
+    zep-db-type mysql
+    zep-admin-user root
+    solr-search-limit 10000
+    zauth-username zenoss_system
+    centralquery-host centralquery.zenoss.svc.cluster.local
+    centralquery-port 8888
+    centralquery-ratecutoff -1
+    metric-consumer-host metricconsumer.zenoss.svc.cluster.local
+    metric-consumer-port 8443
+
   # MetricShipper config for the collector-tier buffer.
   # Reads from collectorredis (per-collector metric buffer) and forwards
   # to the central MetricConsumer via WebSocket.
   # Mounted at /opt/zenoss/etc/metricshipper/metricshipper.yaml via subPath.
   metricshipper.yaml: |
-    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
+    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics
     consumerurl: ws://metricconsumer.zenoss.svc.cluster.local:8443/ws/metrics/store
     readers: 2
     writers: 1
