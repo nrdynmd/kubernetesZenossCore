@@ -386,3 +386,27 @@ Auto-reindexing would hide the underlying event (collection deletion, PVC
 loss) without surfacing it to the operator. Blocking startup forces
 investigation before Zope serves traffic with a potentially incomplete
 catalog.
+
+### zensyslog/zentrap UDP NodePort — single-node only
+
+`zensyslog` (UDP 514) and `zentrap` (UDP 162) are exposed via Kubernetes
+NodePort Services (30514 UDP and 30162 UDP respectively). NodePort works
+correctly on a single-node cluster because all traffic lands on the one
+node and is forwarded to the pod.
+
+**Multi-node clusters:** NodePort UDP has a fundamental limitation — a
+client sending to the NodePort of node A may have its packet forwarded by
+kube-proxy to a pod running on node B, which causes NAT issues with UDP
+(no reliable return path). In practice, network devices sending syslog or
+SNMP traps to a specific node IP will work if that node runs the pod, but
+the assignment is not guaranteed under scheduling.
+
+**Fix path:** Use a LoadBalancer Service with a stable VIP:
+- [MetalLB](https://metallb.universe.tf/) for bare-metal/on-prem clusters
+- Cloud provider LoadBalancer for EKS/GKE/AKS (native UDP LB support)
+- An external hardware load balancer with UDP support
+
+Until a LoadBalancer is in place, pin `zensyslog` and `zentrap` pods to a
+specific node using `nodeSelector` or `nodeName`, and direct network devices
+to that node's IP. This makes the NodePort approach reliable for a known
+single node.

@@ -43,6 +43,12 @@ data:
   # Corresponds to the --monitor flag passed to collector daemons.
   COLLECTOR_NAME: "<collector-name>"
 
+  # Central Redis address for zminion. zminion connects to the central Redis
+  # (not collectorredis) to receive remote job execution requests from ZenJobs.
+  # For remote collectors: NodePort address or LoadBalancer IP of the central Redis Service.
+  CENTRAL_REDIS_HOST: "<central-redis-host>"
+  CENTRAL_REDIS_PORT: "6379"
+
   # global.conf override for collector pods.
   # Overrides the platform global.conf to route redis writes to collectorredis
   # (the per-collector metric buffer) instead of central redis.

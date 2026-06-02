@@ -1,0 +1,210 @@
+# zensyslog — syslog receiver daemon
+#
+# CC Command: su - zenoss -c "/opt/zenoss/bin/zensyslog run -c --logfileonly --monitor localhost"
+# Translated: drop su (runAsUser: 1337), call binary directly with env vars from
+# zenoss-collector-config ConfigMap.
+#
+# Listens for UDP syslog messages from network devices and converts them to
+# Zenoss events. Default port is 514, but port < 1024 requires root.
+# --syslogport 1514 is used to allow runAsUser: 1337 (non-root).
+#
+# External access: devices send syslog to NodePort 30514 (UDP) on the cluster
+# node. Traffic is forwarded to containerPort 1514 (UDP).
+#
+# Service is required because syslog is inbound from external devices.
+#
+# TODO: Multi-node deployments require a LoadBalancer/VIP solution for UDP ports 514/162.
+# Consider MetalLB or an external load balancer. The NodePort approach works for single-node only.
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zensyslog
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/name: zensyslog
+    tier: collector
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: zensyslog
+  ports:
+    - name: syslog-udp
+      protocol: UDP
+      port: 514
+      targetPort: 1514
+      nodePort: 30514
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zensyslog
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/name: zensyslog
+    tier: collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zensyslog
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zensyslog
+        tier: collector
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: zensyslog
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        - name: wait-for-zenhub
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for ZenHub port 8789..."
+              until nc -z zenhub.zenoss.svc.cluster.local 8789 2>/dev/null; do
+                echo "  ZenHub not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "ZenHub ready."
+
+        - name: wait-for-collectorredis
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for collectorredis port 6379..."
+              until nc -z collectorredis.zenoss.svc.cluster.local 6379 2>/dev/null; do
+                echo "  collectorredis not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "collectorredis ready."
+
+      containers:
+        - name: zensyslog
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          # --syslogport 1514: zensyslog refuses to bind to ports < 1024 as non-root.
+          # External devices send to NodePort 30514 (UDP) which forwards to 1514.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              exec /opt/zenoss/bin/zensyslog run -c --logfileonly \
+                --hubhost ${ZENHUB_HOST} \
+                --hubport ${ZENHUB_PORT} \
+                --monitor ${COLLECTOR_NAME} \
+                --syslogport 1514
+          ports:
+            - name: syslog-udp
+              containerPort: 1514
+              protocol: UDP
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+            - name: ZENOSS_DAEMON
+              value: "1"
+            - name: ZENHUB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: ZENHUB_HOST
+            - name: ZENHUB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: ZENHUB_PORT
+            - name: COLLECTOR_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: COLLECTOR_NAME
+            - name: CONTROLPLANE_CONSUMER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CONTROLPLANE_CONSUMER_URL
+            - name: CONTROLPLANE
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CONTROLPLANE
+          volumeMounts:
+            - name: global-conf
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+            - name: logs
+              mountPath: /opt/zenoss/log
+          readinessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zensyslog.py
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - zensyslog.py
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            failureThreshold: 4
+
+      volumes:
+        - name: global-conf
+          configMap:
+            name: zenoss-collector-config
+            items:
+              - key: global.conf
+                path: global.conf
+        - name: logs
+          emptyDir: {}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zensyslog-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zensyslog

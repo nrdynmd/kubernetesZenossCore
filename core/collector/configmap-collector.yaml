@@ -13,6 +13,12 @@ data:
   CONTROLPLANE: "1"
   COLLECTOR_NAME: "localhost"
 
+  # Central Redis address for zminion. zminion connects to the central Redis
+  # (not collectorredis) to receive remote job execution requests from ZenJobs.
+  # For remote collectors, set to the externally reachable Redis address.
+  CENTRAL_REDIS_HOST: "redis.zenoss.svc.cluster.local"
+  CENTRAL_REDIS_PORT: "6379"
+
   # global.conf override for collector pods.
   # Replaces the platform global.conf (from zenoss-config) with a version that
   # routes redis writes to collectorredis instead of central redis.

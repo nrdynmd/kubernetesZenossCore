@@ -1,0 +1,159 @@
+# zminion — remote bash execution daemon (zminion serve)
+#
+# CC Command: su - zenoss -c "/opt/zenoss/bin/zminion serve --redis-address localhost:6379 --minion-name localhost"
+# Translated: drop su (runAsUser: 1337), call binary directly.
+#
+# zminion is a compiled Go binary (not a Python daemon). It connects to CENTRAL
+# Redis (not collectorredis) to receive remote command execution jobs dispatched
+# by ZenJobs/zenjobs. It does not use ZenHub or collectorredis.
+#
+# Differences from standard collector daemon pattern:
+# - No --hubhost/--hubport flags (does not connect to ZenHub)
+# - initContainers wait for central redis (not zenhub or collectorredis)
+# - global.conf mount is included for consistency but zminion does not read it
+# - pgrep probe targets "zminion" (binary name, not .py script)
+# - Resource limits are lower (Go binary is far more efficient than Python daemons)
+#
+# --redis-address: sourced from CENTRAL_REDIS_HOST/CENTRAL_REDIS_PORT in
+#   zenoss-collector-config. For remote collectors, set those keys to the
+#   externally reachable address of the central Redis service.
+# --minion-name: must match COLLECTOR_NAME so ZenJobs can target this host.
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zminion
+  namespace: zenoss
+  labels:
+    app.kubernetes.io/name: zminion
+    tier: collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zminion
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zminion
+        tier: collector
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 1337
+        runAsGroup: 1206
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: zminion
+                topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # zminion connects to central Redis (not ZenHub or collectorredis).
+        # Wait for central Redis before starting.
+        - name: wait-for-redis
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for central Redis port 6379..."
+              until nc -z redis.zenoss.svc.cluster.local 6379 2>/dev/null; do
+                echo "  Redis not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Redis ready."
+
+      containers:
+        - name: zminion
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              exec /opt/zenoss/bin/zminion \
+                --redis-address ${CENTRAL_REDIS_HOST}:${CENTRAL_REDIS_PORT} \
+                --minion-name ${COLLECTOR_NAME} \
+                serve
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: COLLECTOR_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: COLLECTOR_NAME
+            - name: CENTRAL_REDIS_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CENTRAL_REDIS_HOST
+            - name: CENTRAL_REDIS_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: zenoss-collector-config
+                  key: CENTRAL_REDIS_PORT
+          volumeMounts:
+            - name: global-conf
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+            - name: logs
+              mountPath: /opt/zenoss/log
+          readinessProbe:
+            exec:
+              command:
+                - pgrep
+                - zminion
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - pgrep
+                - zminion
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+
+      volumes:
+        - name: global-conf
+          configMap:
+            name: zenoss-collector-config
+            items:
+              - key: global.conf
+                path: global.conf
+        - name: logs
+          emptyDir: {}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: zminion-pdb
+  namespace: zenoss
+spec:
+  minAvailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zminion
