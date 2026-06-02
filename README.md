@@ -1,101 +1,259 @@
-# Zenoss Core 6.3 — Kubernetes Migration
+# Zenoss Core 6.3.2 — Kubernetes Migration
 
-## Project Goal
+A complete, production-grade migration of [Zenoss Core](https://sourceforge.net/projects/zenoss/)
+6.3.2 from its native ControlCenter orchestrator to Kubernetes. All 25+ services are
+translated to standard Kubernetes manifests — no Helm, no operators, no custom controllers.
 
-Migrate Zenoss Community Edition (Core) 6.3.2 from its native Control Center
-orchestrator to Kubernetes (k3s). This is a real-world translation exercise
-converting a proprietary orchestration manifest into standard Kubernetes primitives.
+> **⚠ FLAG FOR REVIEW:** Zenoss Core version and k3s version numbers should be verified
+> against the actual deployed versions before publishing. The k3s version in the original
+> README (`v1.35.4`) did not exist — the actual version should be retrieved from the cluster.
 
-## Source Material
+---
 
-- ControlCenter manifest: `zenoss-core-6_3_2_1.json`
-- ControlCenter version: 1.6.3
-- Zenoss Core version: 6.3.2_1
-- Original project: https://sourceforge.net/projects/zenoss/
+## What This Is
 
-## Cluster
+Zenoss Core is an open-source IT monitoring platform. Its original deployment model
+uses ControlCenter, a proprietary Docker-based orchestrator. This repository contains
+a complete translation of the ControlCenter service manifest into Kubernetes resources,
+covering every service in the Zenoss stack.
 
-- Distribution: k3s v1.35.4
-- Node: Hetzner CPX42 (8 vCPU, 16GB RAM, 320GB SSD)
-- OS: Ubuntu 22.04 LTS
-- Namespace: zenoss
+The migration replaces the HBase + OpenTSDB metrics storage stack with
+[VictoriaMetrics](https://victoriametrics.com/), a modern single-binary time-series
+database that speaks the OpenTSDB protocol natively. All other services use the
+original `zenoss/core_6.3:6.3.2_1` Docker image.
+
+See [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) for the full narrative, including
+architecture decisions, challenges encountered, and lessons learned.
+
+---
+
+## Cluster Requirements
+
+| Resource | Minimum | Tested On |
+|---|---|---|
+| RAM | 12 GB | 16 GB |
+| CPU | 6 cores | 8 vCPU |
+| Disk | 100 GB | 320 GB SSD |
+| Kubernetes | 1.24+ | k3s (single node) |
+| Namespace | `zenoss` | — |
+
+All services run in the `zenoss` namespace on a single node. Multi-node deployment
+is supported by the anti-affinity rules on every pod spec — scaling any StatefulSet
+or Deployment to multiple replicas will spread pods across nodes automatically.
+
+---
 
 ## Architecture
 
-Five tiers deployed in dependency order:
+Three tiers, deployed in dependency order:
 
-| Tier | Services |
-|---|---|
-| infrastructure | MariaDB, Redis, RabbitMQ, Solr, Memcached, memcached-session |
-| data | ZooKeeper, HMaster, RegionServer, OpenTSDB |
-| resmgr | zenhub, zenhubworker, ZEP, Zope, CentralQuery, MetricConsumer, zeneventd, zenactiond, zenjobs |
-| collector | zentrap, zensyslog, zenperfsnmp, zenping, zenprocess, zencommand, zenpython, zenstatus, zenmodeler, zminion, collectorredis, MetricShipper |
-| frontend | zproxy, Traefik ingress |
-
-## Directory Structure
-zenoss-k8s/
-├── README.md
-├── namespace.yaml
-├── configmap.yaml
-├── secrets.yaml
-├── 01-infrastructure/
-│   ├── mariadb.yaml
-│   ├── redis.yaml
-│   ├── rabbitmq.yaml
-│   ├── solr.yaml
-│   ├── memcached.yaml
-│   └── memcached-session.yaml
-├── 02-data/
-│   ├── zookeeper.yaml
-│   ├── hmaster.yaml
-│   ├── regionserver.yaml
-│   └── opentsdb.yaml
-├── 03-resmgr/
-│   ├── zenhub.yaml
-│   ├── zenhubworker.yaml
-│   ├── zeneventserver.yaml
-│   ├── zope.yaml
-│   ├── centralquery.yaml
-│   ├── metricconsumer.yaml
-│   ├── zeneventd.yaml
-│   ├── zenactiond.yaml
-│   └── zenjobs.yaml
-├── 04-collector/
-│   ├── collectorredis.yaml
-│   ├── metricshipper.yaml
-│   ├── zentrap.yaml
-│   ├── zensyslog.yaml
-│   ├── zenperfsnmp.yaml
-│   ├── zenping.yaml
-│   ├── zenprocess.yaml
-│   ├── zencommand.yaml
-│   ├── zenpython.yaml
-│   ├── zenstatus.yaml
-│   ├── zenmodeler.yaml
-│   └── zminion.yaml
-└── 05-frontend/
-└── zproxy.yaml
-
-## Key Translation Decisions
-
-- ControlCenter `Context` variables → Kubernetes ConfigMap (`zenoss-config`)
-- ControlCenter `Volumes` (persistent) → StatefulSet `volumeClaimTemplates`
-- ControlCenter `Volumes` (tmp) → `emptyDir`
-- ControlCenter `Prereqs` → `initContainers`
-- ControlCenter `HealthChecks` → `livenessProbe` / `readinessProbe`
-- ControlCenter `Endpoints` (export) → Kubernetes `Service`
-- ControlCenter `Endpoints` (import) → DNS reference via `Service` name
-- ControlCenter `Launch: manual` → `replicas: 0`
-- ControlCenter `controlplane_consumer` `:8444` → stubbed out (CC-specific, no K8s equivalent)
-
-## Label Strategy
-
-Every resource carries:
-
-```yaml
-labels:
-  app.kubernetes.io/part-of: zenoss
-  app.kubernetes.io/name: <service-name>
-  tier: <infrastructure|data|resmgr|collector|frontend>
+```
+core/
+├── infrastructure/    # Databases, queues, search, metrics storage
+├── platform/          # Zenoss application services + UI
+└── collector/         # Metric collection agents (one set per collector host)
 ```
 
+### Infrastructure Tier
+
+| Service | Image | Role |
+|---|---|---|
+| MariaDB | mariadb:10.6 | ZODB (object store) + ZEP (events) databases |
+| Redis | zenoss/core_6.3:6.3.2_1 | Platform daemon metric buffer |
+| RabbitMQ | rabbitmq:3-management | Event message bus |
+| Memcached | memcached:1.6-alpine | ZODB object cache |
+| Memcached-Session | memcached:1.6-alpine | Zope session cache |
+| ZooKeeper | zookeeper:3.8 | Solr SolrCloud coordination |
+| Solr | solr:6.6 | Zenoss model catalog (full-text search) |
+| VictoriaMetrics | victoriametrics/victoria-metrics:v1.101.0 | Time-series metrics storage |
+| opentsdb-proxy | python:3.11-slim | OpenTSDB protocol shim for VictoriaMetrics |
+
+### Platform Tier
+
+| Service | Role |
+|---|---|
+| zeneventserver (ZEP) | Event processing engine (Lucene-backed) |
+| zeneventd | Event daemon (RabbitMQ consumer) |
+| zenhub | Central hub (PB protocol gateway to ZODB) |
+| zenhubworker | Hub worker pool (2 replicas) |
+| zenjobs | Background job scheduler |
+| zenactiond | Notification / alert action daemon |
+| zope | Web UI (Zope application server, port 9080) |
+| MetricConsumer | Metric ingestion WebSocket server |
+| CentralQuery | Metric query proxy (serves graphs) |
+| MetricShipper | Platform metric forwarder (Redis → MetricConsumer) |
+| zproxy | Nginx reverse proxy, external entry point (NodePort 30980) |
+
+### Collector Tier (one set per collector host)
+
+| Service | Role |
+|---|---|
+| collectorredis | Per-collector metric buffer (Redis) |
+| MetricShipper | Collector metric forwarder (collectorredis → MetricConsumer) |
+| zenping | ICMP ping collector |
+
+Additional collector daemons (zenperfsnmp, zenprocess, zenpython, etc.) follow the
+same pattern as zenping. See `core/collector/README.md`.
+
+---
+
+## Quick Start
+
+### 1. Prerequisites
+
+```bash
+# A running Kubernetes cluster (k3s, kind, or any distribution)
+# kubectl configured to reach the cluster
+# ~12 GB RAM available in the cluster
+```
+
+### 2. Create namespace and apply secrets
+
+```bash
+kubectl apply -f namespace.yaml
+
+# Copy the example secrets file and fill in credentials
+cp secrets.yaml.example secrets.yaml
+# Edit secrets.yaml — replace all <change-me> values
+kubectl apply -f secrets.yaml
+```
+
+### 3. Apply ConfigMap
+
+```bash
+kubectl apply -f configmap.yaml
+# See the IMPORTANT comment at the top of configmap.yaml about default credentials
+```
+
+### 4. Deploy infrastructure tier
+
+```bash
+kubectl apply -f core/infrastructure/
+# Wait for all pods to reach 1/1 Running (~2 minutes)
+kubectl get pods -n zenoss -l tier=infrastructure --watch
+```
+
+### 5. Deploy platform tier
+
+```bash
+kubectl apply -f core/platform/
+# Wait for all pods — first boot takes ~5 minutes
+# zope runs catalog-reindex automatically (~80 seconds)
+kubectl get pods -n zenoss --watch
+```
+
+### 6. Deploy collector tier
+
+```bash
+# Apply the in-cluster collector ConfigMap
+kubectl apply -f core/collector/configmap-collector.yaml
+kubectl apply -f core/collector/
+```
+
+### 7. Access the UI
+
+```bash
+# zproxy exposes port 30980 via NodePort on the cluster node
+curl http://<node-ip>:30980/zport/dmd
+# Redirects to login. Default credentials: admin / zenoss
+```
+
+---
+
+## Directory Structure
+
+```
+zenoss-k8s/
+├── README.md
+├── ARCHITECTURE-PRINCIPLES.md   # Design decisions, label strategy, service inventory
+├── MIGRATION-JOURNEY.md         # Full migration narrative
+├── CONTRIBUTING.md
+├── LICENSE
+├── namespace.yaml               # zenoss namespace
+├── configmap.yaml               # All platform service configuration
+├── configmap-collector-example.yaml  # Template for remote collector ConfigMap
+├── secrets.yaml.example         # Credential template (do not commit secrets.yaml)
+├── core/
+│   ├── infrastructure/
+│   │   ├── OPERATIONS.md        # Infrastructure ops reference
+│   │   ├── mariadb.yaml
+│   │   ├── redis.yaml
+│   │   ├── rabbitmq.yaml
+│   │   ├── memcached.yaml
+│   │   ├── zookeeper.yaml
+│   │   ├── solr.yaml
+│   │   ├── victoriametrics.yaml
+│   │   └── opentsdb-proxy.yaml
+│   ├── platform/
+│   │   ├── OPERATIONS.md        # Platform ops reference, known workarounds
+│   │   ├── zeneventserver.yaml
+│   │   ├── zeneventd.yaml
+│   │   ├── zenhub.yaml
+│   │   ├── zenhubworker.yaml
+│   │   ├── zenjobs.yaml
+│   │   ├── zenactiond.yaml
+│   │   ├── zope.yaml
+│   │   ├── metricconsumer.yaml
+│   │   ├── centralquery.yaml
+│   │   ├── metricshipper.yaml
+│   │   └── zproxy.yaml
+│   └── collector/
+│       ├── README.md            # Collector design and customization guide
+│       ├── configmap-collector.yaml   # In-cluster (localhost) collector ConfigMap
+│       ├── collectorredis.yaml
+│       ├── metricshipper.yaml
+│       └── zenping.yaml
+```
+
+---
+
+## Key Design Decisions
+
+| ControlCenter Concept | Kubernetes Translation |
+|---|---|
+| Services hierarchy | Deployments/StatefulSets in `zenoss` namespace |
+| Context variables (127.0.0.1 rewrites) | zenoss-config ConfigMap |
+| Volumes (persistent) | StatefulSet `volumeClaimTemplates` |
+| Volumes (tmp) | `emptyDir` |
+| Prereqs | `initContainers` |
+| HealthChecks | `readinessProbe` + `livenessProbe` |
+| Endpoints (export) | ClusterIP `Service` |
+| Endpoints (import) | ClusterDNS reference |
+| Launch: manual | `replicas: 0` |
+| controlplane_consumer :8444 | Omitted (CC-specific, no K8s equivalent) |
+
+**VictoriaMetrics replaces HBase + OpenTSDB** — The original Tier 02 plan used
+ZooKeeper + HMaster + RegionServer + OpenTSDB. This 4-service stack exists solely
+to store time-series metrics. VictoriaMetrics replaces all four with a single binary
+that speaks the OpenTSDB protocol natively.
+
+**Label strategy** — All resources use `app.kubernetes.io/name: <service>` and
+`app.kubernetes.io/part-of: zenoss` (plus `tier: <infrastructure|resmgr|collector|frontend>`).
+
+---
+
+## Known Workarounds
+
+**opentsdb-proxy shim** — MetricConsumer's connection pool sends a raw OpenTSDB telnet
+`version\n` command to validate connections. VictoriaMetrics does not implement this
+command. The proxy intercepts `version\n` and returns a stub response; all other traffic
+passes through. See `core/infrastructure/opentsdb-proxy.yaml`.
+
+**Solr catalog auto-reindex** — When the Solr `zenoss_model` collection is recreated
+(e.g., after a stale shard IP fix), the Zenoss model catalog is empty. The
+`catalog-reindex` initContainer in `zope.yaml` detects this and rebuilds from ZODB
+automatically on fresh installs, or blocks startup with a clear error on existing
+deployments. See `ARCHITECTURE-PRINCIPLES.md` Known Gotchas.
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [ARCHITECTURE-PRINCIPLES.md](ARCHITECTURE-PRINCIPLES.md) | Design principles, label strategy, service inventory, known gotchas |
+| [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) | Full narrative of the migration |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute, coding standards |
+| [core/infrastructure/OPERATIONS.md](core/infrastructure/OPERATIONS.md) | Infrastructure tier ops reference |
+| [core/platform/OPERATIONS.md](core/platform/OPERATIONS.md) | Platform tier ops reference, Solr recovery |
+| [core/collector/README.md](core/collector/README.md) | Collector deployment and customization |

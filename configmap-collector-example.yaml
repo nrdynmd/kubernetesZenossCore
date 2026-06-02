@@ -43,13 +43,63 @@ data:
   # Corresponds to the --monitor flag passed to collector daemons.
   COLLECTOR_NAME: "<collector-name>"
 
+  # global.conf override for collector pods.
+  # Overrides the platform global.conf to route redis writes to collectorredis
+  # (the per-collector metric buffer) instead of central redis.
+  # CRITICAL: without this override, collector daemons write metrics directly
+  # to central redis, bypassing the per-collector MetricShipper pipeline.
+  # Replace all placeholder values (<...>) with real addresses.
+  # Mounted at /opt/zenoss/etc/global.conf via subPath in each collector pod.
+  global.conf: |
+    amqphost <rabbitmq-host>
+    amqpport 5672
+    amqpuser zenoss
+    amqppassword zenoss
+    amqpvhost /zenoss
+    amqpadminport 15672
+    amqpadminusessl 0
+    amqpusessl 0
+    hubhost <zenhub-host>
+    mysqluser zenoss
+    mysqlpasswd zenoss
+    mysqldb zodb
+    redis-host collectorredis.zenoss.svc.cluster.local
+    redis-port 6379
+    redis-url redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics
+    solr-servers <solr-host>:8983
+    zodb-host <mariadb-host>
+    zodb-port 3306
+    zodb-user zenoss
+    zodb-password zenoss
+    zodb-admin-password
+    zodb-db zodb
+    zodb-db-type mysql
+    zodb-admin-user root
+    zodb-cacheservers <memcached-host>:11211
+    zodb-cachesize 1000
+    zodb-cache-max-object-size 1048576
+    zep-host <mariadb-host>
+    zep-port 3306
+    zep-uri http://<zeneventserver-host>:8084
+    zep-user zenoss
+    zep-db zenoss_zep
+    zep-db-type mysql
+    zep-admin-user root
+    solr-search-limit 10000
+    zauth-username zenoss_system
+    centralquery-host <centralquery-host>
+    centralquery-port 8888
+    centralquery-ratecutoff -1
+    metric-consumer-host <metricconsumer-host>
+    metric-consumer-port 8443
+
   # MetricShipper configuration for the collector-tier Redis buffer.
   # redisurl: address of this collector's collectorredis instance.
   # consumerurl: WebSocket endpoint of the central MetricConsumer.
   # For remote collectors, consumerurl uses the externally reachable address.
   # Mounted at /opt/zenoss/etc/metricshipper/metricshipper.yaml via subPath.
   metricshipper.yaml: |
-    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
+    redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics
     consumerurl: ws://<metricconsumer-host>:8443/ws/metrics/store
     readers: 2
     writers: 1

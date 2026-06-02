@@ -1,3 +1,21 @@
+# =============================================================================
+# IMPORTANT: DEFAULT CREDENTIALS — CHANGE BEFORE PRODUCTION USE
+#
+# This ConfigMap contains the default Zenoss credentials (passwords, usernames)
+# inherited from the original ControlCenter deployment. All passwords default
+# to "zenoss". These are well-known defaults and MUST be changed before
+# exposing this deployment to any network.
+#
+# Keys requiring change for production:
+#   amqppassword   — RabbitMQ password (also update secrets.yaml: AMQP_PASSWORD)
+#   mysqlpasswd    — MariaDB password   (also update secrets.yaml: ZEP_DB_PASSWORD)
+#   zodb-password  — ZODB password      (also update secrets.yaml: ZODB_PASSWORD)
+#   zep-password   — ZEP DB password    (must match zodb-password)
+#   amqpuser       — RabbitMQ username  (if changed from default)
+#
+# Note: Credential values appear in both this ConfigMap (global.conf keys) and
+# in secrets.yaml (secretKeyRef mounts). Both must be updated consistently.
+# =============================================================================
 apiVersion: v1
 kind: ConfigMap
 metadata:

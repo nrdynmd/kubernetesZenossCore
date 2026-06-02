@@ -189,7 +189,9 @@ volumes:
 
 The `zenoss-collector-config` ConfigMap contains a `global.conf` key with
 the full global.conf content, differing from the platform version only in
-the redis lines:
+the redis lines. The concrete in-cluster implementation is in
+`core/collector/configmap-collector.yaml`. For a remote collector template
+with placeholder values, see `configmap-collector-example.yaml`.
 
 ```
 redis-host collectorredis.zenoss.svc.cluster.local
@@ -285,6 +287,50 @@ failureThreshold for liveness is always <= failureThreshold for readiness.
 | StartLevel | initContainer ordering |
 | Launch: manual | replicas: 0 |
 | controlplane_consumer | Omitted (CC-specific) |
+
+---
+
+## Services Inventory
+
+Complete list of every deployed service, its manifest, and workload type.
+
+### Infrastructure Tier (`core/infrastructure/`)
+
+| Service | Manifest | Type | Image | Ports |
+|---|---|---|---|---|
+| MariaDB | mariadb.yaml | StatefulSet | mariadb:10.6 | 3306 |
+| Redis | redis.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 6379 |
+| RabbitMQ | rabbitmq.yaml | StatefulSet | rabbitmq:3-management | 5672, 15672 |
+| Memcached | memcached.yaml | Deployment | memcached:1.6-alpine | 11211 |
+| Memcached-Session | memcached.yaml | Deployment | memcached:1.6-alpine | 11211 |
+| ZooKeeper | zookeeper.yaml | StatefulSet | zookeeper:3.8 | 2181 |
+| Solr | solr.yaml | StatefulSet | solr:6.6 | 8983 |
+| VictoriaMetrics | victoriametrics.yaml | StatefulSet | victoriametrics/victoria-metrics:v1.101.0 | 4242, 8428 |
+| opentsdb-proxy | opentsdb-proxy.yaml | Deployment | python:3.11-slim | 4242 |
+
+### Platform Tier (`core/platform/`)
+
+| Service | Manifest | Type | Image | Ports |
+|---|---|---|---|---|
+| zeneventserver (ZEP) | zeneventserver.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 8084 |
+| zeneventd | zeneventd.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | — |
+| zenhub | zenhub.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 8789, 8081 |
+| zenhubworker | zenhubworker.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | — |
+| zenjobs | zenjobs.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | — |
+| zenactiond | zenactiond.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | — |
+| zope | zope.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | 9080 |
+| MetricConsumer | metricconsumer.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | 8443 |
+| CentralQuery | centralquery.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | 8888 |
+| MetricShipper | metricshipper.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | — |
+| zproxy | zproxy.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | 8080 (NodePort 30980) |
+
+### Collector Tier (`core/collector/`)
+
+| Service | Manifest | Type | Image | Notes |
+|---|---|---|---|---|
+| collectorredis | collectorredis.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | Per-collector metric buffer |
+| MetricShipper(collector) | metricshipper.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | Drains collectorredis |
+| zenping | zenping.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | ICMP ping collector |
 
 ---
 

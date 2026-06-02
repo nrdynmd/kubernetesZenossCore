@@ -80,30 +80,24 @@ zenrelationscan -f        → 0 errors, 10,084 items scanned    ✓
 echo y | zencatalogscan -f → 0 errors, all 5 catalogs clean   ✓
 ```
 
-### Solr reindex — must be run twice on fresh deployments
+### Solr catalog reindex — automated on fresh installs
+
+The `catalog-reindex` initContainer in `zope.yaml` (runs after
+`ensure-solr-collection`) handles the reindex automatically on fresh
+deployments. It detects an empty Solr catalog and runs:
 
 ```
 zencatalog run --createcatalog --forceindex --workers 2
 ```
 
-**IMPORTANT:** On fresh deployments, run this command **twice**. The first run
-indexes 6,840 objects and completes in ~83 seconds, but templates may not yet
-appear in the UI. The second run makes them visible.
-
-Root cause: The first run commits data to Solr while Solr's SolrCloud shard
-leader election may not be fully complete. The data lands in Solr (document
-count is identical both runs) but is not yet visible to queries. The second
-run re-commits after Solr is fully settled.
+This takes ~80 seconds and indexes ~6,860 objects. Zope starts normally after
+it completes. No manual intervention required on first boot.
 
 **Use `--workers 2`, not the default 8.** 8 workers OOMKills the Zope pod
-(1Gi memory limit). 2 workers completes safely in ~83 seconds.
+(1Gi memory limit). 2 workers completes safely in ~80 seconds.
 
-**Alternative:** The `ensure-solr-collection` initContainer in `zope.yaml`
-could be extended to trigger the reindex automatically after collection
-creation (first boot only). This would require a zenoss/core_6.3 initContainer
-after `ensure-solr-collection` that checks if the collection was just created
-and, if so, runs `zencatalog`. Not yet implemented — left as a future
-improvement.
+**If you need to run the reindex manually** (e.g., after catalog data loss on
+an existing deployment), see the Solr Catalog Recovery section below.
 
 ---
 
@@ -236,21 +230,17 @@ the command or the tool exits with `EOFError: EOF when reading a line`.
 # After infrastructure tier is fully Running:
 kubectl apply -f core/platform/
 
-# Wait for all pods to reach 1/1 Running (~3 minutes).
+# Wait for all pods to reach 1/1 Running (~5 minutes on first boot).
+# The zope pod runs catalog-reindex automatically (~80 seconds).
 
-# Post-deployment (from inside Zope pod):
+# Optional post-deployment integrity checks (from inside Zope pod):
 kubectl exec -n zenoss deployment/zope -- bash -c "
   export PATH=\$PATH:/opt/zenoss/bin ZENHOME=/opt/zenoss
   findposkeyerror -f
   zenrelationscan -f
   echo y | zencatalogscan -f
-  zencatalog run --createcatalog --forceindex --workers 2
-  zencatalog run --createcatalog --forceindex --workers 2
 "
 ```
-
-Run `zencatalog` twice — the second run is required for templates to appear
-in the UI on fresh deployments.
 
 ---
 
