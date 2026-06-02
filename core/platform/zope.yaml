@@ -205,6 +205,92 @@ spec:
               done
               echo "Solr zenoss_model is query-ready."
 
+        # -----------------------------------------------------------------------
+        # catalog-reindex
+        # Runs after ensure-solr-collection. Queries Solr document count and
+        # rebuilds the catalog from ZODB if empty.
+        #
+        # Fresh install (.configured absent): empty catalog is expected.
+        #   Reindexes silently.
+        # Existing deployment (.configured present) with empty catalog: indicates
+        #   catalog data loss (e.g. Solr collection deleted/recreated). Emits a
+        #   prominent WARNING and attempts a best-effort Zenoss event.
+        #
+        # activeDeadlineSeconds not used here (pod-scoped, would kill zope too).
+        # Timeout enforced via `timeout 595` in the shell script.
+        # -----------------------------------------------------------------------
+        - name: catalog-reindex
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 1337
+          command:
+            - /bin/bash
+            - -c
+            - |
+              export ZENHOME=/opt/zenoss
+              export PATH=$PATH:/opt/zenoss/bin
+
+              # Step 1: query Solr for current document count
+              SOLR_RESP=$(curl -sf \
+                "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0&wt=json" \
+                2>/dev/null || echo '{}')
+              NUM_FOUND=$(echo "$SOLR_RESP" | grep -o '"numFound":[0-9]*' | grep -o '[0-9]*' | head -1)
+              NUM_FOUND=${NUM_FOUND:-0}
+              echo "Solr catalog numFound: $NUM_FOUND"
+
+              if [ "$NUM_FOUND" -gt 0 ]; then
+                echo "Catalog has $NUM_FOUND documents, skipping reindex."
+                exit 0
+              fi
+
+              # Step 2: determine fresh install vs existing deployment
+              CONFIGURED_FLAG=/opt/zenoss/var/.configured
+              if [ ! -f "$CONFIGURED_FLAG" ]; then
+                echo "Fresh install (.configured not found) — empty catalog is expected, proceeding with reindex."
+                EXISTING_INSTALL=false
+              else
+                EXISTING_INSTALL=true
+                echo ""
+                echo "====================================================================="
+                echo "WARNING: Solr catalog is empty but ZODB appears initialized"
+                echo "         (.configured exists). This indicates catalog data loss."
+                echo "         Forcing reindex."
+                echo "====================================================================="
+                echo ""
+              fi
+
+              # Step 3: full catalog rebuild from ZODB (595s timeout)
+              echo "Starting: zencatalog --createcatalog --forceindex --workers 2"
+              timeout 595 /opt/zenoss/bin/zencatalog run \
+                --createcatalog --forceindex --workers 2
+              REINDEX_EXIT=$?
+
+              # Step 4: report final document count
+              POST_COUNT=$(curl -sf \
+                "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0&wt=json" \
+                2>/dev/null | grep -o '"numFound":[0-9]*' | grep -o '[0-9]*' | head -1 || echo "unknown")
+              echo "Reindex complete. $POST_COUNT documents indexed."
+
+              # Step 5: best-effort Zenoss event on data-loss scenario
+              if [ "$EXISTING_INSTALL" = "true" ]; then
+                /opt/zenoss/bin/zensendevent -a zenoss -s 3 \
+                  "Solr model catalog was empty and has been reindexed — investigate cause" \
+                  2>/dev/null \
+                  || echo "Note: zensendevent unavailable or failed (non-fatal)."
+              fi
+
+              exit $REINDEX_EXIT
+          volumeMounts:
+            - name: zope-var
+              mountPath: /opt/zenoss/var
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zodb_db_main.conf
+              subPath: zodb_db_main.conf
+
       containers:
         - name: zope
           image: zenoss/core_6.3:6.3.2_1
