@@ -173,7 +173,10 @@ data:
         sels     = [f'__name__="{metric}"'] + [f'{k}="{v}"' for k, v in sorted(tags.items())]
         selector = '{' + ','.join(sels) + '}'
         fn       = _AGG.get(aggregator, 'sum')
-        return f'{fn}({selector})' if fn else selector
+        if fn:
+            by_labels = ['__name__'] + sorted(tags.keys())
+            return f'{fn} by ({", ".join(by_labels)}) ({selector})'
+        return selector
 
     def decode_chunked(data):
         """Decode HTTP Transfer-Encoding: chunked body."""
