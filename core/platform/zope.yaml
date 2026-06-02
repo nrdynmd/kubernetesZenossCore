@@ -42,7 +42,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zope
-    tier: frontend
+    tier: platform
 spec:
   selector:
     app.kubernetes.io/name: zope
@@ -72,7 +72,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zope
-    tier: frontend
+    tier: platform
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
@@ -87,7 +87,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zope
-    tier: frontend
+    tier: platform
 spec:
   replicas: 1
   selector:
@@ -97,7 +97,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: zope
-        tier: frontend
+        tier: platform
     spec:
       securityContext:
         runAsUser: 1337     # zenoss uid — same as in Solr/other zenoss services

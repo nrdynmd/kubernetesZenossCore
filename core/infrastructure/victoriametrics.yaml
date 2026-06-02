@@ -39,7 +39,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: victoriametrics
-    tier: data
+    tier: infrastructure
 spec:
   selector:
     app.kubernetes.io/name: opentsdb-proxy
@@ -60,7 +60,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: victoriametrics
-    tier: data
+    tier: infrastructure
 spec:
   selector:
     app.kubernetes.io/name: opentsdb-proxy
@@ -78,7 +78,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: victoriametrics
-    tier: data
+    tier: infrastructure
 spec:
   selector:
     app.kubernetes.io/name: victoriametrics
@@ -107,7 +107,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: victoriametrics
-    tier: data
+    tier: infrastructure
 spec:
   serviceName: victoriametrics
   replicas: 1
@@ -120,7 +120,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: victoriametrics
-        tier: data
+        tier: infrastructure
     spec:
       terminationGracePeriodSeconds: 60
       enableServiceLinks: false

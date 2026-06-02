@@ -12,7 +12,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zenjobs
-    tier: resmgr
+    tier: platform
 spec:
   replicas: 1
   selector:
@@ -27,7 +27,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: zenjobs
-        tier: resmgr
+        tier: platform
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 30

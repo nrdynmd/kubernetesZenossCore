@@ -35,7 +35,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zproxy
-    tier: frontend
+    tier: platform
 spec:
   selector:
     app.kubernetes.io/name: zproxy
@@ -66,7 +66,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zproxy
-    tier: frontend
+    tier: platform
 spec:
   replicas: 1
   selector:
@@ -76,7 +76,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: zproxy
-        tier: frontend
+        tier: platform
     spec:
       securityContext:
         runAsUser: 1337     # zenoss uid

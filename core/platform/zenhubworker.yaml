@@ -14,7 +14,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zenhubworker
-    tier: resmgr
+    tier: platform
 spec:
   serviceName: zenhubworker-headless
   replicas: 2
@@ -27,7 +27,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: zenhubworker
-        tier: resmgr
+        tier: platform
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 30
@@ -185,7 +185,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: zenhubworker
-    tier: resmgr
+    tier: platform
 spec:
   clusterIP: None
   selector:

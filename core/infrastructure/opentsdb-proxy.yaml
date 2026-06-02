@@ -57,7 +57,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: opentsdb-proxy
-    tier: data
+    tier: infrastructure
 data:
   proxy.py: |
     #!/usr/bin/env python3
@@ -548,7 +548,7 @@ metadata:
   namespace: zenoss
   labels:
     app.kubernetes.io/name: opentsdb-proxy
-    tier: data
+    tier: infrastructure
 spec:
   replicas: 1
   selector:
@@ -563,7 +563,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: opentsdb-proxy
-        tier: data
+        tier: infrastructure
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15

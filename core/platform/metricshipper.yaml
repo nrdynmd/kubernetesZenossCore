@@ -14,7 +14,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: zenoss
     app.kubernetes.io/name: metricshipper
-    tier: resmgr
+    tier: platform
 spec:
   replicas: 1
   selector:
@@ -30,7 +30,7 @@ spec:
       labels:
         app.kubernetes.io/part-of: zenoss
         app.kubernetes.io/name: metricshipper
-        tier: resmgr
+        tier: platform
     spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15
