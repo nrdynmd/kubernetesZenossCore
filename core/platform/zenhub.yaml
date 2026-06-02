@@ -60,20 +60,38 @@ spec:
           securityContext:
             runAsUser: 0
         # Wait for Solr zenoss_model collection
-        - name: wait-for-solr
+        # -----------------------------------------------------------------------
+        # wait-for-solr-ready
+        # Two-phase check matching zope.yaml ensure-solr-collection pattern.
+        # Phase 1: Collections API responds (Solr HTTP layer up).
+        # Phase 2: zenoss_model ping returns "status":"OK" — confirms the
+        #   shard leader is elected and the replica is reachable. This gate
+        #   specifically prevents the stale-shard-IP failure mode: if Solr
+        #   restarts and ZooKeeper still holds the collection's old pod IP,
+        #   the ping returns HTTP 500 (NoRouteToHostException) and this loop
+        #   blocks ZenHub startup until the shard is actually healthy.
+        # -----------------------------------------------------------------------
+        - name: wait-for-solr-ready
           image: busybox:1.36
           command:
             - sh
             - -c
             - |
-              echo "Waiting for Solr zenoss_model collection..."
+              echo "Phase 1: waiting for Solr Collections API..."
+              until wget -qO- \
+                "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=LIST&wt=json" \
+                2>/dev/null | grep -q '"collections"'; do
+                echo "  Solr HTTP not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Phase 2: waiting for zenoss_model shard to be reachable..."
               until wget -qO- \
                 "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/admin/ping?wt=json" \
                 2>/dev/null | grep -q '"status":"OK"'; do
-                echo "  Solr not ready, retrying in 5s..."
+                echo "  zenoss_model shard not ready, retrying in 5s..."
                 sleep 5
               done
-              echo "Solr ready."
+              echo "Solr zenoss_model shard ready."
         # Wait for zeneventserver
         - name: wait-for-zeneventserver
           image: busybox:1.36
