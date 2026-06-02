@@ -49,13 +49,10 @@ spec:
       targetPort: 4242
 
 ---
-# opentsdb-reader: used by central-query for metric reads
-# Selector points to opentsdb-proxy, not VictoriaMetrics directly.
-# See core/infrastructure/opentsdb-proxy.yaml for why.
-# NOTE: VictoriaMetrics does not implement the OpenTSDB HTTP /api/query read
-# API. CentralQuery queries fail with HTTP 400. A query translation proxy
-# (opentsdb-query-proxy) is needed to translate /api/query to VictoriaMetrics
-# native Prometheus API (/api/v1/query_range). See Known Gaps in PLATFORM-COMPLETE.md.
+# opentsdb-reader: used by central-query for metric reads (GET /api/query)
+# Points to opentsdb-proxy, which translates OpenTSDB /api/query to
+# VictoriaMetrics /api/v1/query_range and converts the response format.
+# See core/infrastructure/opentsdb-proxy.yaml for the full implementation.
 apiVersion: v1
 kind: Service
 metadata:

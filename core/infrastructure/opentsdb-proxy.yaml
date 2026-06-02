@@ -1,60 +1,53 @@
 # ============================================================================
-# opentsdb-proxy — TEMPORARY SHIM — REMOVE WHEN LONG-TERM FIX IS APPLIED
-# See LONG-TERM FIX section below before making any changes to this file.
+# opentsdb-proxy — Unified OpenTSDB write + read proxy for VictoriaMetrics
 # ============================================================================
 #
 # WHY THIS EXISTS
 # ---------------
-# MetricConsumer (metric-consumer-app-0.1.7.jar) manages OpenTSDB connections
-# using Apache Commons Pool (GenericObjectPool). The pool is hardcoded with
-# setTestOnBorrow(true) in OpenTsdbClientPool.java — there is NO YAML config
-# key to disable connection validation. This cannot be worked around in
-# configuration.yaml.
+# VictoriaMetrics speaks OpenTSDB on two ports:
+#   Port 4242 (-opentsdbListenAddr): telnet "put" ingestion only.
+#   Port 8428 (-httpListenAddr):     native Prometheus/VM HTTP API only.
 #
-# When the pool lends out a connection, validateObject() sends the OpenTSDB
-# telnet "version\n" command over the raw TCP socket and reads the response.
-# VictoriaMetrics -opentsdbListenAddr (port 4242) returns "HTTP/1.1 400 Bad
-# Request" for "version\n" — it only implements the "put" command on that
-# port. The pool treats HTTP 400 as a validation failure, marks every
-# connection invalid, and never delivers a usable connection. Result:
-# vm_rows_inserted_total{type="opentsdb"} stays at zero indefinitely.
+# Neither port implements the OpenTSDB HTTP read API (/api/query). Zenoss
+# CentralQuery (OpenTSDBClient.java) uses GET /api/query for all device
+# graph queries. Without a translator, every graph is blank.
 #
-# MetricConsumer also sends "version\n" multiple times per connection (during
-# both makeObject and validateObject cycles), so intercepting only the first
-# line is not enough — the entire client→upstream stream must be inspected.
+# Additionally, MetricConsumer's OpenTsdbClientPool (Apache Commons Pool)
+# hardcodes setTestOnBorrow=true and validates connections by sending the
+# OpenTSDB telnet "version\n" command. VictoriaMetrics returns HTTP 400 for
+# "version\n" — the pool marks every connection invalid and never writes.
 #
-# WHAT IT DOES
-# ------------
-# This proxy sits between MetricConsumer and VictoriaMetrics:
+# WHAT THIS PROXY DOES
+# --------------------
+# Single TCP listener on port 4242. Protocol detected by first bytes:
 #
-#   MetricConsumer → opentsdb-writer:4242 → opentsdb-proxy → victoriametrics-0:4242
+#   Telnet (write path) — MetricConsumer → opentsdb-writer → proxy → VM:4242
+#     - Intercepts "version\n", returns stub response
+#     - Forwards "put" commands to VictoriaMetrics:4242 (lazy upstream connect)
+#     - Relays VM responses back to client (error handling)
 #
-# 1. Accepts TCP connections on port 4242 (replaces VictoriaMetrics directly
-#    on the opentsdb-writer and opentsdb-reader Services).
-# 2. Reads the client→upstream byte stream line by line. Any line matching
-#    "version\n" is intercepted and answered with a stub plaintext response
-#    that satisfies the pool validator; the line is NOT forwarded upstream.
-# 3. All other lines (OpenTSDB "put" commands) are forwarded verbatim to
-#    victoriametrics-0.victoriametrics.zenoss.svc.cluster.local:4242.
-# 4. Uses lazy upstream connect: the connection to VictoriaMetrics is only
-#    opened when the first non-version line arrives. This prevents
-#    VictoriaMetrics's listener_switch from timing out on idle connections
-#    (which would cause EOF → Broken Pipe back to MetricConsumer).
+#   HTTP (read path) — CentralQuery → opentsdb-reader → proxy → VM:8428
+#     GET /api/query   → translate to /api/v1/query_range, convert response
+#     GET /api/version → {"version":"2.2.0","short_revision":"zenoss-proxy"}
+#     GET /health      → {"status":"ok"}  (K8s readiness/liveness probe)
+#     GET /stats       → JSON counters + uptime
+#     POST /api/query  → JSON body variant of the same translation
 #
-# LONG-TERM FIX (TODO — remove this shim when done)
-# --------------------------------------------------
-# Option A (preferred): Switch the metric pipeline to VictoriaMetrics native
-#   Prometheus remote-write API (port 8428, POST /api/v1/write). This removes
-#   the OpenTSDB protocol dependency entirely and eliminates the shim, the
-#   extra network hop, and the single point of failure it introduces.
+# OBSERVABILITY
+# -------------
+# Structured logs for every connection (type, source IP, timestamp).
+# In-memory counters: total/telnet/http connections, puts, version stubs,
+# queries, errors, bytes_forwarded, active_connections.
+# Slow queries (>500ms) logged at WARN. /stats endpoint returns JSON snapshot.
 #
-# Option B: Replace the Apache Commons Pool OpenTSDB client in
+# LONG-TERM TODO
+# --------------
+# Option A (preferred): Switch metric pipeline to VictoriaMetrics native
+#   Prometheus remote-write (POST /api/v1/write on port 8428). Removes the
+#   OpenTSDB protocol dependency and eliminates this proxy entirely.
+# Option B: Replace Apache Commons Pool OpenTSDB client in
 #   metric-consumer-app-0.1.7.jar with a client that does not require
-#   "version" validation before writing. This is a Java source change to the
-#   Zenoss metric-consumer-app project.
-#
-# Until one of these is done, this proxy must remain deployed and the
-# opentsdb-writer / opentsdb-reader Service selectors must point here.
+#   "version" validation. Requires Java source change to Zenoss metric-consumer.
 
 ---
 apiVersion: v1
@@ -69,128 +62,480 @@ data:
   proxy.py: |
     #!/usr/bin/env python3
     """
-    TCP proxy that stubs the OpenTSDB 'version' telnet command and forwards
-    everything else to VictoriaMetrics port 4242.
+    Unified OpenTSDB proxy for VictoriaMetrics.
+    Telnet write path: intercepts version\n, forwards put to VM:4242.
+    HTTP read path: translates /api/query to VM /api/v1/query_range.
     """
-    import socket
-    import threading
+    import asyncio
+    import json
     import logging
     import os
+    import re
     import sys
+    import time
+    import urllib.parse
+    from datetime import datetime
 
-    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
-                        format='%(asctime)s %(levelname)s %(message)s')
+    logging.basicConfig(
+        stream=sys.stdout,
+        level=logging.INFO,
+        format='%(asctime)s %(levelname)s %(message)s',
+    )
     log = logging.getLogger(__name__)
 
-    LISTEN_HOST = '0.0.0.0'
-    LISTEN_PORT = int(os.environ.get('LISTEN_PORT', '4242'))
-    UPSTREAM_HOST = os.environ.get('UPSTREAM_HOST', 'victoriametrics.zenoss.svc.cluster.local')
-    UPSTREAM_PORT = int(os.environ.get('UPSTREAM_PORT', '4242'))
+    LISTEN_HOST  = '0.0.0.0'
+    LISTEN_PORT  = int(os.environ.get('LISTEN_PORT',   '4242'))
+    VM_TSDB_HOST = os.environ.get('VM_TSDB_HOST',  'victoriametrics-0.victoriametrics.zenoss.svc.cluster.local')
+    VM_TSDB_PORT = int(os.environ.get('VM_TSDB_PORT',  '4242'))
+    VM_HTTP_HOST = os.environ.get('VM_HTTP_HOST',  'victoriametrics.zenoss.svc.cluster.local')
+    VM_HTTP_PORT = int(os.environ.get('VM_HTTP_PORT',  '8428'))
+    SLOW_MS      = int(os.environ.get('SLOW_QUERY_MS', '500'))
 
-    # Plain-text version response — NOT HTTP. Must not contain error keywords
-    # or MetricConsumer checkForErrors() will flag it as an error.
-    VERSION_RESPONSE = (
-        b'net.opentsdb version 2.4.0 '
-        b'(revision: opentsdb-proxy, built_by: opentsdb-proxy)\n'
-    )
+    VERSION_RESPONSE = b'net.opentsdb version 2.4.0 (revision: opentsdb-proxy, built_by: opentsdb-proxy)\n'
 
-    BUFFER = 65536
+    # ── Counters ──────────────────────────────────────────────────────────────
 
+    _t0    = time.time()
+    _stats = {
+        'total_connections':  0,
+        'telnet_connections': 0,
+        'http_connections':   0,
+        'active_connections': 0,
+        'puts_received':      0,
+        'version_stubs':      0,
+        'queries_received':   0,
+        'errors':             0,
+        'bytes_forwarded':    0,
+    }
 
-    def handle(client_sock, addr):
-        # MetricConsumer sends 'version\n' on the same socket multiple times:
-        # once during makeObject() and again during validateObject(). Both must
-        # be intercepted. A simple first-line check is not enough — the proxy
-        # must intercept 'version\n' anywhere in the client→upstream stream.
-        #
-        # Two threads per connection:
-        #   t_forward: client→upstream, protocol-aware (intercepts version)
-        #   t_reverse: upstream→client, plain relay (VM error responses, if any)
-        #
-        # upstream_connected Event + upstream_holder let t_reverse wait until
-        # t_forward has actually opened the upstream connection.
+    # ── Time parsing ──────────────────────────────────────────────────────────
 
-        upstream_connected = threading.Event()
-        upstream_holder = [None]
+    _UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}
 
-        def forward_to_upstream():
-            buf = b''
+    def parse_time(s):
+        s = s.strip()
+        if s == 'now':
+            return int(time.time())
+        m = re.match(r'^(\d+)([smhdw])-ago$', s)
+        if m:
+            return int(time.time()) - int(m.group(1)) * _UNITS[m.group(2)]
+        if re.match(r'^\d+$', s):
+            return int(s)
+        for fmt in ('%Y/%m/%d-%H:%M:%S', '%Y/%m/%d %H:%M:%S'):
             try:
-                while True:
-                    chunk = client_sock.recv(BUFFER)
-                    if not chunk:
-                        break
-                    buf += chunk
-                    while b'\n' in buf:
-                        line_end = buf.index(b'\n') + 1
-                        line = buf[:line_end]
-                        buf = buf[line_end:]
-                        if line.strip() == b'version':
-                            log.info('version from %s — stub', addr)
-                            client_sock.sendall(VERSION_RESPONSE)
-                        else:
-                            if upstream_holder[0] is None:
-                                log.info('upstream connect for %s', addr)
-                                upstream_holder[0] = socket.create_connection(
-                                    (UPSTREAM_HOST, UPSTREAM_PORT), timeout=5)
-                                upstream_connected.set()
-                            upstream_holder[0].sendall(line)
-            except OSError as e:
-                log.debug('forward_to_upstream %s ended: %s', addr, e)
-            finally:
-                if upstream_holder[0]:
-                    try:
-                        upstream_holder[0].shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
+                return int(datetime.strptime(s, fmt).timestamp())
+            except ValueError:
+                pass
+        raise ValueError(f'Cannot parse time: {s!r}')
+
+    # ── OpenTSDB query parsing ────────────────────────────────────────────────
+
+    def parse_m(m_param):
+        """Parse m=aggregator:[rate:][downsampler:]metric[{tag=val,...}].
+        Returns (aggregator, metric_name, tags_dict)."""
+        agg_m = re.match(r'^(\w+):', m_param)
+        if not agg_m:
+            raise ValueError(f'No aggregator in m={m_param!r}')
+        aggregator = agg_m.group(1)
+        rest = m_param[agg_m.end():]
+        # Skip optional rate{...}: or rate:
+        if rest.startswith('rate'):
+            if rest.startswith('rate{'):
+                close = rest.find('}')
+                rest  = rest[close + 2:] if close >= 0 else rest[5:]
+            else:
+                rest  = rest[5:]
+        # Skip optional downsampler e.g. 1m-avg:
+        ds = re.match(r'^\d+[smhdw]-\w+:', rest)
+        if ds:
+            rest = rest[ds.end():]
+        # Parse metric{tags} or metric
+        tm = re.match(r'^([^{]+?)(?:\{([^}]*)\})?$', rest.strip())
+        if not tm:
+            raise ValueError(f'Cannot parse metric from {rest!r}')
+        metric = tm.group(1).strip()
+        tags   = {}
+        for pair in (tm.group(2) or '').split(','):
+            pair = pair.strip()
+            if '=' in pair:
+                k, v = pair.split('=', 1)
+                tags[k.strip()] = v.strip()
+        return aggregator, metric, tags
+
+    _AGG = {
+        'sum': 'sum',  'avg': 'avg',    'mean': 'avg',
+        'max': 'max',  'min': 'min',    'count': 'count',
+        'zimsum': 'sum', 'mimmax': 'max', 'mimmin': 'min',
+        'none': None,  'dev': None,
+    }
+
+    def build_promql(aggregator, metric, tags):
+        sels     = [f'__name__="{metric}"'] + [f'{k}="{v}"' for k, v in sorted(tags.items())]
+        selector = '{' + ','.join(sels) + '}'
+        fn       = _AGG.get(aggregator, 'sum')
+        return f'{fn}({selector})' if fn else selector
+
+    def decode_chunked(data):
+        """Decode HTTP Transfer-Encoding: chunked body."""
+        out = b''
+        while data:
+            idx = data.find(b'\r\n')
+            if idx == -1:
+                break
+            try:
+                size = int(data[:idx].split(b';')[0].strip(), 16)
+            except ValueError:
+                break
+            if size == 0:
+                break
+            out  += data[idx + 2: idx + 2 + size]
+            data  = data[idx + 2 + size + 2:]
+        return out
+
+    def vm_to_opentsdb(vm_data, metric_name):
+        """Convert VictoriaMetrics query_range result to OpenTSDB JSON list."""
+        out = []
+        for series in vm_data.get('data', {}).get('result', []):
+            labels = series.get('metric', {})
+            name   = labels.get('__name__', metric_name)
+            tags   = {k: v for k, v in labels.items() if k != '__name__'}
+            dps    = {}
+            for ts, val in series.get('values', []):
                 try:
-                    client_sock.close()
-                except OSError:
+                    dps[str(int(ts))] = float(val)
+                except (ValueError, TypeError):
                     pass
+            out.append({'metric': name, 'tags': tags, 'aggregateTags': [], 'dps': dps})
+        return out
 
-        def forward_to_client():
-            # Wait up to 60 s for the first real put to trigger upstream connect.
-            if not upstream_connected.wait(timeout=60):
-                log.debug('no upstream within 60s for %s, closing', addr)
-                return
-            upstream = upstream_holder[0]
+    # ── VictoriaMetrics HTTP query ────────────────────────────────────────────
+
+    async def vm_query(path_qs):
+        """GET request to VictoriaMetrics HTTP port. Returns (status, body_bytes)."""
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(VM_HTTP_HOST, VM_HTTP_PORT), timeout=10)
+        except Exception as e:
+            raise ConnectionError(f'VM HTTP connect failed: {e}')
+        try:
+            req = (
+                f'GET {path_qs} HTTP/1.1\r\n'
+                f'Host: {VM_HTTP_HOST}:{VM_HTTP_PORT}\r\n'
+                f'Connection: close\r\n\r\n'
+            ).encode()
+            writer.write(req)
+            await writer.drain()
+            raw = b''
+            while True:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=30)
+                if not chunk:
+                    break
+                raw += chunk
+        finally:
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=2)
+            except Exception:
+                pass
+        if b'\r\n\r\n' not in raw:
+            raise ValueError('Incomplete HTTP response from VM')
+        header_part, body = raw.split(b'\r\n\r\n', 1)
+        status = int(header_part.split(b'\r\n', 1)[0].split(b' ', 2)[1])
+        # Decode chunked encoding if present
+        hdrs = {}
+        for line in header_part.split(b'\r\n')[1:]:
+            if b':' in line:
+                k, _, v = line.partition(b':')
+                hdrs[k.lower().strip()] = v.strip()
+        if hdrs.get(b'transfer-encoding') == b'chunked':
+            body = decode_chunked(body)
+        return status, body
+
+    # ── HTTP helpers ──────────────────────────────────────────────────────────
+
+    _PHRASES = {200: 'OK', 400: 'Bad Request', 404: 'Not Found', 500: 'Internal Server Error'}
+
+    async def send_resp(writer, code, body, ct='application/json'):
+        hdr = (
+            f'HTTP/1.1 {code} {_PHRASES.get(code, "Unknown")}\r\n'
+            f'Content-Type: {ct}\r\n'
+            f'Content-Length: {len(body)}\r\n'
+            f'Connection: close\r\n\r\n'
+        ).encode()
+        writer.write(hdr + body)
+        await writer.drain()
+        writer.close()
+        try:
+            await asyncio.wait_for(writer.wait_closed(), timeout=2)
+        except Exception:
+            pass
+
+    # ── Query execution ───────────────────────────────────────────────────────
+
+    async def run_queries(m_params, start_ts, end_ts):
+        duration = max(end_ts - start_ts, 60)
+        step     = max(15, duration // 200)
+        results  = []
+        for m_param in m_params:
+            aggregator, metric, tags = parse_m(m_param)
+            query  = build_promql(aggregator, metric, tags)
+            params = urllib.parse.urlencode(
+                {'query': query, 'start': start_ts, 'end': end_ts, 'step': step})
+            log.info('query %r → PromQL %r step=%ss', m_param, query, step)
+            status, body = await vm_query(f'/api/v1/query_range?{params}')
+            if status != 200:
+                log.error('VM %s for %r: %s', status, query, body[:200])
+                _stats['errors'] += 1
+                continue
+            results.extend(vm_to_opentsdb(json.loads(body), metric))
+        return results
+
+    # ── HTTP handler ──────────────────────────────────────────────────────────
+
+    async def handle_http(reader, writer, peeked, peer):
+        _stats['http_connections'] += 1
+        buf = peeked
+        try:
+            while b'\r\n\r\n' not in buf:
+                chunk = await asyncio.wait_for(reader.read(4096), timeout=10)
+                if not chunk:
+                    break
+                buf += chunk
+        except asyncio.TimeoutError:
+            await send_resp(writer, 400, b'{"error":"timeout"}')
+            return
+
+        if b'\r\n\r\n' not in buf:
+            await send_resp(writer, 400, b'{"error":"incomplete request"}')
+            return
+
+        header_raw, body_buf = buf.split(b'\r\n\r\n', 1)
+        hdr_lines = header_raw.split(b'\r\n')
+        parts = hdr_lines[0].decode('utf-8', errors='replace').split(' ', 2)
+        if len(parts) < 2:
+            await send_resp(writer, 400, b'{"error":"bad request line"}')
+            return
+
+        method, raw_path = parts[0], parts[1]
+        parsed = urllib.parse.urlparse(raw_path)
+        path   = parsed.path
+        qs     = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        hdrs = {}
+        for line in hdr_lines[1:]:
+            if b':' in line:
+                k, _, v = line.partition(b':')
+                hdrs[k.strip().lower().decode()] = v.strip().decode()
+
+        # Read POST body up to declared Content-Length
+        clen = int(hdrs.get('content-length', 0))
+        while len(body_buf) < clen:
+            try:
+                chunk = await asyncio.wait_for(reader.read(clen - len(body_buf)), timeout=10)
+            except asyncio.TimeoutError:
+                break
+            if not chunk:
+                break
+            body_buf += chunk
+
+        log.info('HTTP %s %s from %s', method, path, peer)
+
+        if path == '/health':
+            await send_resp(writer, 200, b'{"status":"ok"}')
+
+        elif path == '/stats':
+            payload = dict(_stats)
+            payload['uptime_seconds'] = int(time.time() - _t0)
+            await send_resp(writer, 200, json.dumps(payload, indent=2).encode())
+
+        elif path == '/api/version':
+            await send_resp(writer, 200,
+                json.dumps({'version': '2.2.0', 'short_revision': 'zenoss-proxy'}).encode())
+
+        elif path == '/api/query':
+            _stats['queries_received'] += 1
+            t0 = time.monotonic()
+            try:
+                if method == 'POST' and body_buf:
+                    req      = json.loads(body_buf)
+                    start_ts = parse_time(str(req.get('start', '1h-ago')))
+                    end_ts   = parse_time(str(req.get('end',   'now')))
+                    m_params = []
+                    for q in req.get('queries', []):
+                        agg, met = q.get('aggregator', 'sum'), q.get('metric', '')
+                        t = q.get('tags', {})
+                        ts = ','.join(f'{k}={v}' for k, v in t.items())
+                        m_params.append(f'{agg}:{met}{{{ts}}}' if t else f'{agg}:{met}')
+                else:
+                    start_ts = parse_time(qs.get('start', ['1h-ago'])[0])
+                    end_ts   = parse_time(qs.get('end',   ['now'])[0])
+                    m_params = qs.get('m', [])
+
+                if not m_params:
+                    await send_resp(writer, 400, b'{"error":"m= or queries required"}')
+                    return
+
+                results = await run_queries(m_params, start_ts, end_ts)
+                elapsed = (time.monotonic() - t0) * 1000
+                if elapsed > SLOW_MS:
+                    log.warning('SLOW QUERY %.0fms %d series: %s', elapsed, len(results), m_params)
+                else:
+                    log.info('query %.0fms %d series', elapsed, len(results))
+                await send_resp(writer, 200, json.dumps(results).encode())
+
+            except Exception as e:
+                _stats['errors'] += 1
+                log.error('query error from %s: %s', peer, e, exc_info=True)
+                await send_resp(writer, 500, json.dumps({'error': str(e)}).encode())
+
+        else:
+            await send_resp(writer, 404,
+                json.dumps({'error': f'unknown path: {path}'}).encode())
+
+    # ── Telnet write handler ──────────────────────────────────────────────────
+
+    async def handle_telnet(reader, writer, peeked, peer):
+        _stats['telnet_connections'] += 1
+        log.info('telnet connection from %s', peer)
+
+        vm_ready = asyncio.Event()
+        vm_rw    = []   # [reader, writer] — populated on first real command
+
+        async def client_to_vm():
+            buf = peeked
             try:
                 while True:
-                    data = upstream.recv(BUFFER)
+                    # Process any complete lines already in buf BEFORE blocking
+                    # on reader.read. Critical: peeked bytes (e.g. version\n)
+                    # must be handled before we wait for the next chunk, or
+                    # the client blocks waiting for a response that never comes.
+                    while b'\n' not in buf:
+                        try:
+                            chunk = await asyncio.wait_for(reader.read(65536), timeout=600)
+                        except asyncio.TimeoutError:
+                            log.debug('telnet %s idle timeout', peer)
+                            return
+                        if not chunk:
+                            return
+                        buf += chunk
+
+                    while b'\n' in buf:
+                        idx  = buf.index(b'\n') + 1
+                        line = buf[:idx]
+                        buf  = buf[idx:]
+
+                        if line.strip() == b'version':
+                            _stats['version_stubs'] += 1
+                            log.debug('version stub → %s', peer)
+                            writer.write(VERSION_RESPONSE)
+                            await writer.drain()
+                            continue
+
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+
+                        # Lazy upstream connect on first real command
+                        if not vm_rw:
+                            try:
+                                vr, vw = await asyncio.wait_for(
+                                    asyncio.open_connection(VM_TSDB_HOST, VM_TSDB_PORT),
+                                    timeout=5)
+                                vm_rw.extend([vr, vw])
+                                vm_ready.set()
+                                log.info('VM upstream connected for %s', peer)
+                            except Exception as e:
+                                log.error('VM connect failed for %s: %s', peer, e)
+                                _stats['errors'] += 1
+                                return
+
+                        if stripped.startswith(b'put'):
+                            _stats['puts_received'] += 1
+                        vm_rw[1].write(line)
+                        await vm_rw[1].drain()
+                        _stats['bytes_forwarded'] += len(line)
+
+            except Exception as e:
+                log.debug('client_to_vm %s: %s', peer, e)
+
+            finally:
+                if not vm_ready.is_set():
+                    vm_ready.set()   # unblock vm_to_client
+                if vm_rw:
+                    try:
+                        vm_rw[1].close()
+                    except Exception:
+                        pass
+
+        async def vm_to_client():
+            try:
+                await asyncio.wait_for(vm_ready.wait(), timeout=120)
+            except asyncio.TimeoutError:
+                return
+            if not vm_rw:
+                return
+            try:
+                while True:
+                    try:
+                        data = await asyncio.wait_for(vm_rw[0].read(65536), timeout=600)
+                    except asyncio.TimeoutError:
+                        break
                     if not data:
                         break
-                    client_sock.sendall(data)
-            except OSError as e:
-                log.debug('forward_to_client %s ended: %s', addr, e)
+                    writer.write(data)
+                    await writer.drain()
+            except Exception as e:
+                log.debug('vm_to_client %s: %s', peer, e)
             finally:
                 try:
-                    client_sock.shutdown(socket.SHUT_WR)
-                except OSError:
+                    writer.close()
+                    await asyncio.wait_for(writer.wait_closed(), timeout=2)
+                except Exception:
                     pass
 
-        t1 = threading.Thread(target=forward_to_upstream, daemon=True)
-        t2 = threading.Thread(target=forward_to_client, daemon=True)
-        t1.start()
-        t2.start()
-        t1.join()
-        t2.join()
+        await asyncio.gather(client_to_vm(), vm_to_client(), return_exceptions=True)
+        log.debug('telnet %s closed', peer)
 
+    # ── Dispatcher ────────────────────────────────────────────────────────────
 
-    def main():
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((LISTEN_HOST, LISTEN_PORT))
-        server.listen(100)
-        log.info('opentsdb-proxy listening %s:%s → %s:%s',
-                 LISTEN_HOST, LISTEN_PORT, UPSTREAM_HOST, UPSTREAM_PORT)
-        while True:
-            client_sock, addr = server.accept()
-            log.info('new connection from %s', addr)
-            threading.Thread(target=handle, args=(client_sock, addr), daemon=True).start()
+    async def handle_connection(reader, writer):
+        _stats['total_connections']  += 1
+        _stats['active_connections'] += 1
+        peer = writer.get_extra_info('peername')
+        try:
+            first = await asyncio.wait_for(reader.read(8), timeout=30)
+            if not first:
+                return
+            # HTTP methods are uppercase; OpenTSDB telnet commands are lowercase
+            if first[:3] in (b'GET', b'POS', b'HEA', b'PUT', b'DEL', b'OPT'):
+                await handle_http(reader, writer, first, peer)
+            else:
+                await handle_telnet(reader, writer, first, peer)
+        except asyncio.TimeoutError:
+            log.debug('protocol-detect timeout from %s', peer)
+        except Exception as e:
+            log.error('handle_connection %s: %s', peer, e)
+            _stats['errors'] += 1
+        finally:
+            _stats['active_connections'] -= 1
+            try:
+                writer.close()
+            except Exception:
+                pass
 
+    # ── Entry point ───────────────────────────────────────────────────────────
+
+    async def main():
+        server = await asyncio.start_server(handle_connection, LISTEN_HOST, LISTEN_PORT)
+        log.info('opentsdb-proxy %s:%s | VM telnet %s:%s | VM HTTP %s:%s',
+                 LISTEN_HOST, LISTEN_PORT,
+                 VM_TSDB_HOST, VM_TSDB_PORT,
+                 VM_HTTP_HOST, VM_HTTP_PORT)
+        async with server:
+            await server.serve_forever()
 
     if __name__ == '__main__':
-        main()
+        asyncio.run(main())
 
 ---
 apiVersion: apps/v1
@@ -221,7 +566,7 @@ spec:
       terminationGracePeriodSeconds: 15
 
       initContainers:
-        - name: wait-for-victoriametrics
+        - name: wait-for-vm-telnet
           image: busybox:1.36
           command:
             - /bin/sh
@@ -229,6 +574,15 @@ spec:
             - |
               until nc -z victoriametrics-0.victoriametrics.zenoss.svc.cluster.local 4242 2>/dev/null; do
                 echo "waiting for victoriametrics-0:4242..."; sleep 5
+              done
+        - name: wait-for-vm-http
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until nc -z victoriametrics.zenoss.svc.cluster.local 8428 2>/dev/null; do
+                echo "waiting for victoriametrics:8428..."; sleep 5
               done
 
       containers:
@@ -240,13 +594,16 @@ spec:
           env:
             - name: LISTEN_PORT
               value: "4242"
-            # Use StatefulSet pod DNS to reach VictoriaMetrics port 4242 directly.
-            # The 'victoriametrics' ClusterIP Service only exposes port 8428.
-            # Pod DNS bypasses the Service VIP and connects to the pod directly.
-            - name: UPSTREAM_HOST
+            - name: VM_TSDB_HOST
               value: victoriametrics-0.victoriametrics.zenoss.svc.cluster.local
-            - name: UPSTREAM_PORT
+            - name: VM_TSDB_PORT
               value: "4242"
+            - name: VM_HTTP_HOST
+              value: victoriametrics.zenoss.svc.cluster.local
+            - name: VM_HTTP_PORT
+              value: "8428"
+            - name: SLOW_QUERY_MS
+              value: "500"
           ports:
             - name: opentsdb
               containerPort: 4242
@@ -254,24 +611,26 @@ spec:
             - name: script
               mountPath: /app
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /health
               port: 4242
             initialDelaySeconds: 5
             periodSeconds: 10
             failureThreshold: 3
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /health
               port: 4242
             initialDelaySeconds: 15
             periodSeconds: 15
             failureThreshold: 3
           resources:
             requests:
-              memory: "32Mi"
+              memory: "64Mi"
               cpu: "10m"
             limits:
-              memory: "128Mi"
-              cpu: "200m"
+              memory: "256Mi"
+              cpu: "500m"
 
       volumes:
         - name: script
