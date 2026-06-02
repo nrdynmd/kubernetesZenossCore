@@ -7,7 +7,7 @@
 # addresses of the respective services (LoadBalancer IPs, NodePort addresses,
 # or ingress hostnames).
 #
-# For an in-cluster collector (localhost PoC), use configmap-collector-localhost.yaml.
+# For an in-cluster collector (localhost PoC), use core/collector/configmap-collector.yaml.
 
 apiVersion: v1
 kind: ConfigMap

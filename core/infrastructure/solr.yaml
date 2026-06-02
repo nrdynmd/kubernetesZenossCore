@@ -5,7 +5,7 @@
 #
 # Reason for image change:
 #   The zenoss/core_6.3 image ships a stripped-down Solr 6.5 installation
-#   missing the Jetty ZooKeeper module. See TIER-01-INFRASTRUCTURE-COMPLETE.md.
+#   missing the Jetty ZooKeeper module. See core/infrastructure/OPERATIONS.md.
 #
 # SolrCloud mode:
 #   Zenoss's solrcloudpy library requires SolrCloud mode — it uses the
