@@ -4,10 +4,6 @@ A complete, production-grade migration of [Zenoss Core](https://sourceforge.net/
 6.3.2 from its native ControlCenter orchestrator to Kubernetes. All 25+ services are
 translated to standard Kubernetes manifests — no Helm, no operators, no custom controllers.
 
-> **⚠ FLAG FOR REVIEW:** Zenoss Core version and k3s version numbers should be verified
-> against the actual deployed versions before publishing. The k3s version in the original
-> README (`v1.35.4`) did not exist — the actual version should be retrieved from the cluster.
-
 ---
 
 ## What This Is
@@ -154,7 +150,9 @@ kubectl apply -f core/collector/
 
 ```bash
 # zproxy exposes port 30980 via NodePort on the cluster node
-curl http://<node-ip>:30980/zport/dmd
+# Replace <your-cluster-node-ip> with the IP address of your k3s node
+# (run: kubectl get nodes -o wide  to find it)
+curl http://<your-cluster-node-ip>:30980/zport/dmd
 # Redirects to login. Default credentials: admin / zenoss
 ```
 
@@ -228,7 +226,7 @@ to store time-series metrics. VictoriaMetrics replaces all four with a single bi
 that speaks the OpenTSDB protocol natively.
 
 **Label strategy** — All resources use `app.kubernetes.io/name: <service>` and
-`app.kubernetes.io/part-of: zenoss` (plus `tier: <infrastructure|resmgr|collector|frontend>`).
+`app.kubernetes.io/part-of: zenoss` (plus `tier: <infrastructure|platform|collector>`).
 
 ---
 
