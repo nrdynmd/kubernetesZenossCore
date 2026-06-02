@@ -285,3 +285,58 @@ failureThreshold for liveness is always <= failureThreshold for readiness.
 | StartLevel | initContainer ordering |
 | Launch: manual | replicas: 0 |
 | controlplane_consumer | Omitted (CC-specific) |
+
+---
+
+## Known Gotchas
+
+### catalog-reindex initContainer — fail-fast on empty catalog
+
+`zope.yaml` includes a `catalog-reindex` initContainer that runs after
+`ensure-solr-collection`. It checks the Solr document count and behaves
+differently depending on cluster state:
+
+| State | Behavior |
+|---|---|
+| `numFound > 0` | Skip — normal pod restart, catalog is populated |
+| `numFound == 0`, `.configured` absent | Fresh install — reindex silently, exit 0 |
+| `numFound == 0`, `.configured` present | **exit 1** — data loss detected, Zope blocked |
+
+The `.configured` flag is at `/opt/zenoss/var/.configured` on the `zope-var` PVC.
+It is written by Zope after the first successful startup completes initial
+configuration. Its presence indicates this is an existing deployment that
+has previously been configured.
+
+**When Zope is blocked (initContainer exits 1):**
+
+This happens when Solr catalog data is lost — for example after the
+`zenoss_model` Solr collection is deleted and recreated (e.g., to fix a
+stale shard IP), or after Solr PVC loss. The catalog must be rebuilt
+manually before Zope will start.
+
+**Recovery procedure:**
+
+```bash
+# 1. Run the reindex (this exec will be rejected until the pod is running —
+#    use a different zope pod or a debug container if needed):
+kubectl exec -n zenoss deployment/zope -- /bin/bash -c \
+  "export PATH=\$PATH:/opt/zenoss/bin && \
+   zencatalog run --createcatalog --forceindex --workers 2"
+
+# 2. Restart zope so the initContainer re-runs and exits 0:
+kubectl rollout restart deployment/zope -n zenoss
+```
+
+If the zope pod is stuck in the `catalog-reindex` initContainer (exit 1),
+the exec above will fail because no container is Running. In that case,
+exec the reindex from another pod that has the Zenoss image and mounts
+the same ZODB config (e.g., `zenhub-0`), or use `kubectl debug` to attach
+an ephemeral container to the blocked pod.
+
+**Why fail-fast instead of auto-reindex:**
+
+An empty catalog on an existing deployment is a symptom, not a root cause.
+Auto-reindexing would hide the underlying event (collection deletion, PVC
+loss) without surfacing it to the operator. Blocking startup forces
+investigation before Zope serves traffic with a potentially incomplete
+catalog.

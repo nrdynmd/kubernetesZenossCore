@@ -107,6 +107,49 @@ improvement.
 
 ---
 
+## Solr Catalog Recovery
+
+The `catalog-reindex` initContainer in `zope.yaml` blocks Zope startup when it
+detects an empty Solr catalog on an existing deployment (`.configured` flag
+present on the `zope-var` PVC). This is a deliberate fail-fast: an empty catalog
+on an existing deployment indicates data loss, not a normal state.
+
+**Triggers:**
+- Solr `zenoss_model` collection was deleted and recreated (e.g., stale shard IP fix)
+- Solr PVC was lost or recreated
+- Solr data directory corruption
+
+**Symptom:** The `catalog-reindex` initContainer exits 1; `kubectl logs -n zenoss
+-l app=zope -c catalog-reindex` shows the ERROR banner.
+
+**Recovery:**
+
+```bash
+# Step 1: Run the reindex from any running pod that has Zenoss tooling.
+# If zope itself is blocked, use zenhub-0 which shares the ZODB config:
+kubectl exec -n zenoss zenhub-0 -- /bin/bash -c \
+  "export PATH=\$PATH:/opt/zenoss/bin && \
+   zencatalog run --createcatalog --forceindex --workers 2"
+
+# Alternatively, if a zope pod is running (previous replicaset still up):
+kubectl exec -n zenoss deployment/zope -- /bin/bash -c \
+  "export PATH=\$PATH:/opt/zenoss/bin && \
+   zencatalog run --createcatalog --forceindex --workers 2"
+
+# Step 2: Restart zope — the initContainer re-runs, finds numFound > 0, exits 0:
+kubectl rollout restart deployment/zope -n zenoss
+```
+
+Expect ~80 seconds for the reindex (~6,860 objects on a standard deployment).
+After restart, verify with:
+
+```bash
+kubectl logs -n zenoss -l app=zope -c catalog-reindex
+# Expected: "Catalog has N documents, skipping reindex."
+```
+
+---
+
 ## Solr Race Condition Fix (applied in this session)
 
 **Problem:** `ensure-solr-collection` used to check only the Collections LIST
