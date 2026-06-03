@@ -162,8 +162,8 @@ data:
     zep-host mariadb.zenoss.svc.cluster.local
     zep-port 3306
     zep-uri http://zeneventserver.zenoss.svc.cluster.local:8084
-    zep-user zenoss
-    zep-password zenoss
+    zep-user            zenoss
+    zep-password        zenoss
     zep-db zenoss_zep
     zep-db-type mysql
     zep-admin-user root
