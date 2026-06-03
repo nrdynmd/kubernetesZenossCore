@@ -106,8 +106,13 @@ data:
   # and the zenoss user. Creates remaining databases and grants access.
   # Only executed when /var/lib/mysql is empty (official image behaviour).
   init-zenoss-dbs.sql: |
+    -- zodb is created by MARIADB_DATABASE with the server default charset
+    -- (utf8mb3). The Zenoss RelStorage patch (mysqladaptermonkey.py) creates
+    -- a VARCHAR(60000) column which exceeds utf8mb3's 21844-char limit.
+    -- latin1 (1 byte/char) raises that limit to 60000, fixing fresh-install.
+    ALTER DATABASE `zodb` CHARACTER SET latin1 COLLATE latin1_swedish_ci;
     CREATE DATABASE IF NOT EXISTS `zodb_session`
-      CHARACTER SET utf8 COLLATE utf8_general_ci;
+      CHARACTER SET latin1 COLLATE latin1_swedish_ci;
     CREATE DATABASE IF NOT EXISTS `zenoss_zep`
       CHARACTER SET utf8 COLLATE utf8_general_ci;
     GRANT ALL PRIVILEGES ON `zodb_session`.* TO 'zenoss'@'%';
