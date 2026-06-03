@@ -93,7 +93,7 @@ spec:
               memory: "8Mi"
               cpu: "25m"
             limits:
-              memory: "16Mi"
+              memory: "64Mi"
               cpu: "200m"
           env:
             - name: ZENHOME

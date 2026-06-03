@@ -37,6 +37,13 @@ Observed steady-state usage across all 33 pods: ~4.7 GiB RAM, ~526m CPU. The 8 G
 minimum accounts for k3s system overhead and first-boot burst (zenbuild, catalog-reindex)
 which can briefly peak significantly higher than steady-state.
 
+> **Single-device test environment only.** The 8 GB / 4-core figure reflects a deployment
+> monitoring one device. Real deployments monitoring hundreds or thousands of devices will
+> require significantly more resources — particularly zenhub (ZODB cache grows with device
+> count), zope (per-request memory scales with model size), and collector daemons
+> (zenperfsnmp, zenprocess, zenping each maintain per-device state). Plan for 16–32 GB RAM
+> and 8+ cores for production deployments at scale.
+
 All services run in the `zenoss` namespace on a single node. The anti-affinity
 rules on every pod spec are production-grade — scaling any Deployment to multiple
 replicas will spread pods across nodes automatically.
