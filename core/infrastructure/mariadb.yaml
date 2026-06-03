@@ -277,21 +277,28 @@ spec:
               subPath: init-zenoss-dbs.sql
               readOnly: true
 
-          # readinessProbe — pod is Ready only when MariaDB accepts connections
+          # readinessProbe — pod is Ready only when:
+          # 1. MariaDB accepts connections (basic connectivity)
+          # 2. ZODB is initialized: object_state exists and has rows
+          # Condition 2 is only true after zope's zodb-init initContainer
+          # runs zenbuild --xml on a fresh install. This causes all services
+          # whose wait-for-mariadb initContainers connect via the ClusterIP
+          # Service to automatically wait for ZODB initialization without
+          # needing separate wait-for-zope initContainers.
           readinessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
-                  mysql --protocol TCP \
-                    -u root \
-                    -h 127.0.0.1 \
-                    -P 3306 \
-                    -e 'select 1' > /dev/null 2>&1
+                  mysql --protocol TCP -u root -h 127.0.0.1 -P 3306 \
+                    -e 'select 1' > /dev/null 2>&1 && \
+                  mysql --protocol TCP -u zenoss -pzenoss -h 127.0.0.1 \
+                    -P 3306 zodb \
+                    -e "SELECT 1 FROM object_state LIMIT 1;" > /dev/null 2>&1
             initialDelaySeconds: 20
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: 10
             failureThreshold: 6
             successThreshold: 1
 

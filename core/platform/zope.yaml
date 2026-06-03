@@ -137,8 +137,11 @@ spec:
 
         # -----------------------------------------------------------------------
         # wait-for-mariadb
-        # CC Prereq: su - zenoss -c 'ZenDB.py --usedb zodb --execsql=";"'
-        # Translated: simple MySQL connectivity check.
+        # Uses ping-only (not a query) to avoid a deadlock on fresh install:
+        # the mariadb readiness probe now gates on object_state having rows,
+        # which only happens after zodb-init runs zenbuild. If this initContainer
+        # used a query routed via the ClusterIP Service it would wait forever —
+        # mariadb not Ready → no endpoints → query never reaches the pod.
         # -----------------------------------------------------------------------
         - name: wait-for-mariadb
           image: zenoss/core_6.3:6.3.2_1
@@ -149,15 +152,59 @@ spec:
             - /bin/bash
             - -c
             - |
-              echo "Waiting for MariaDB..."
-              until mysql -h mariadb.zenoss.svc.cluster.local \
-                          -u zenoss -pzenoss \
-                          -e "SELECT 1" zodb &>/dev/null; do
-                echo "MariaDB not ready, retrying in 5s..."
+              echo "Waiting for MariaDB (ping)..."
+              until mysqladmin ping -h mariadb.zenoss.svc.cluster.local \
+                                    --silent 2>/dev/null; do
+                echo "MariaDB not pingable, retrying in 5s..."
                 sleep 5
               done
-              echo "MariaDB is ready."
+              echo "MariaDB is pingable."
 
+        # -----------------------------------------------------------------------
+        # zodb-init
+        # Checks whether ZODB (RelStorage) has been initialized. On a fresh
+        # install object_state is absent or empty — runs zenbuild --xml to
+        # create the Application root and zport hierarchy. On pod restart
+        # (object_state has rows) this exits immediately.
+        #
+        # Why this matters for other services: the mariadb readiness probe
+        # gates on object_state having rows. Services that wait-for-mariadb via
+        # the ClusterIP Service automatically wait for ZODB initialization to
+        # complete — no separate wait-for-zope initContainers needed.
+        # -----------------------------------------------------------------------
+        - name: zodb-init
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 1337
+          command:
+            - /bin/bash
+            - -c
+            - |
+              echo "Checking ZODB initialization state..."
+              COUNT=$(mysql -u zenoss -pzenoss \
+                -h mariadb.zenoss.svc.cluster.local zodb \
+                --skip-column-names \
+                -e "SELECT COUNT(*) FROM object_state;" 2>/dev/null || echo "0")
+              if [ "${COUNT:-0}" -eq 0 ] 2>/dev/null; then
+                echo "ZODB uninitialized (object_state: ${COUNT:-missing}) — running zenbuild --xml..."
+                export PATH=$PATH:/opt/zenoss/bin
+                zenbuild --xml
+                echo "zenbuild complete — ZODB initialized."
+              else
+                echo "ZODB already initialized ($COUNT objects), skipping."
+              fi
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+          volumeMounts:
+            - name: zope-var
+              mountPath: /opt/zenoss/var
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
 
         # -----------------------------------------------------------------------
         # ensure-solr-collection
