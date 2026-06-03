@@ -227,6 +227,18 @@ spec:
               value: "-Xmx1g"
             - name: ZK_HOST
               value: "zookeeper.zenoss.svc.cluster.local:2181"
+            # SOLR_HOST must be set to the stable StatefulSet DNS name, not the
+            # ephemeral pod IP. Without this, Solr registers its shard in ZooKeeper
+            # using the pod IP. On every pod restart the IP changes, leaving the
+            # state.json pointing to a dead IP while the new live_node entry uses
+            # the new IP — mismatch causes the shard to be permanently down.
+            # Using the StatefulSet headless DNS name is stable across restarts.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: SOLR_HOST
+              value: "$(POD_NAME).solr-headless.zenoss.svc.cluster.local"
           ports:
             - name: http
               containerPort: 8983

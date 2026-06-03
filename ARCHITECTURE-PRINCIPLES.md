@@ -387,6 +387,50 @@ loss) without surfacing it to the operator. Blocking startup forces
 investigation before Zope serves traffic with a potentially incomplete
 catalog.
 
+### Solr SOLR_HOST — must be set to stable StatefulSet DNS name
+
+Without `SOLR_HOST` set, Solr auto-detects its hostname using
+`InetAddress.getLocalHost()`, which returns the ephemeral pod IP. Solr
+registers this IP as its `node_name` in ZooKeeper (`/live_nodes` and
+`/collections/<name>/state.json`). On every pod restart the IP changes,
+leaving `state.json` pointing to a dead IP while the new `live_nodes`
+entry uses the new IP — mismatch causes the shard to be permanently DOWN
+from ZooKeeper's perspective. Queries to the collection return no results.
+
+**The fix** — set `SOLR_HOST` to the stable StatefulSet headless DNS name
+using the Kubernetes Downward API:
+
+```yaml
+- name: POD_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
+- name: SOLR_HOST
+  value: "$(POD_NAME).solr-headless.zenoss.svc.cluster.local"
+```
+
+The `bin/solr` startup script passes `SOLR_HOST` as `-Dhost=<value>` to the
+JVM. The StatefulSet headless DNS name (`solr-0.solr-headless.zenoss.svc.cluster.local`)
+is stable across pod restarts — DNS always resolves to the current pod IP.
+ZooKeeper state.json and live_nodes stay consistent.
+
+**Recovery after IP mismatch has occurred:**
+
+```bash
+# Delete the stale collection (loses catalog data — triggers catalog-reindex on next Zope start):
+kubectl exec -n zenoss solr-0 -- curl -sf \
+  "http://localhost:8983/solr/admin/collections?action=DELETE&name=zenoss_model&wt=json"
+
+# Re-create with the DNS-based node name (requires SOLR_HOST fix to be applied first):
+kubectl exec -n zenoss solr-0 -- curl -sf \
+  "http://localhost:8983/solr/admin/collections?action=CREATE&name=zenoss_model&numShards=1&replicationFactor=1&collection.configName=zenoss_model&wt=json"
+
+# Zope's catalog-reindex initContainer will automatically reindex on next startup.
+# On a fresh install (.configured absent) this is automatic.
+# On an existing deployment (.configured present) the initContainer exits 1 —
+# see the catalog-reindex gotcha above for recovery.
+```
+
 ### zensyslog/zentrap UDP NodePort — single-node only
 
 `zensyslog` (UDP 514) and `zentrap` (UDP 162) are exposed via Kubernetes
