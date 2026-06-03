@@ -33,9 +33,16 @@ architecture decisions, challenges encountered, and lessons learned.
 | Kubernetes | 1.24+ | k3s (single node) |
 | Namespace | `zenoss` | — |
 
-All services run in the `zenoss` namespace on a single node. Multi-node deployment
-is supported by the anti-affinity rules on every pod spec — scaling any StatefulSet
-or Deployment to multiple replicas will spread pods across nodes automatically.
+All services run in the `zenoss` namespace on a single node. The anti-affinity
+rules on every pod spec are production-grade — scaling any Deployment to multiple
+replicas will spread pods across nodes automatically.
+
+> **Single-node storage limitation:** All PVCs use the k3s `local-path-provisioner`,
+> which stores data on the local node filesystem. Stateful pods (MariaDB, Redis,
+> RabbitMQ, ZooKeeper, Solr, VictoriaMetrics, and others) are effectively pinned
+> to the node where their PVC was first created. **Multi-node deployments require
+> a distributed storage solution** — see [ARCHITECTURE-PRINCIPLES.md](ARCHITECTURE-PRINCIPLES.md)
+> Known Gotchas for options (Longhorn, NFS, cloud block storage).
 
 ---
 
@@ -231,6 +238,14 @@ that speaks the OpenTSDB protocol natively.
 ---
 
 ## Known Workarounds
+
+**Single-node local-path storage** — All PVCs are provisioned by k3s
+`local-path-provisioner`, which creates data directories on the local node
+filesystem. Once a PVC is created, the pod that owns it can only schedule on
+that node. Multi-node deployments require a distributed storage class (Longhorn
+is recommended for k3s). Affected StatefulSets: `mariadb`, `redis`, `rabbitmq`,
+`zookeeper`, `solr`, `victoriametrics`, `collectorredis`, `zenhub`,
+`zeneventserver`, `zenjobs`, and the `zope-var` PVC.
 
 **opentsdb-proxy shim** — MetricConsumer's connection pool sends a raw OpenTSDB telnet
 `version\n` command to validate connections. VictoriaMetrics does not implement this

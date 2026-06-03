@@ -387,6 +387,40 @@ loss) without surfacing it to the operator. Blocking startup forces
 investigation before Zope serves traffic with a potentially incomplete
 catalog.
 
+### PersistentVolumeClaim storage — single-node only (k3s local-path-provisioner)
+
+All PVCs in this deployment are provisioned by the k3s `local-path-provisioner`
+storage class. Local-path creates PVC data directories on the filesystem of the
+node where the pod first schedules. This has two consequences:
+
+1. **Node-local binding** — once a PVC is created, the pod that owns it can only
+   schedule on the node where the data directory lives. StatefulSet pods are
+   effectively pinned to one node for the lifetime of the PVC.
+
+2. **No replication** — local-path storage has no redundancy. A node failure is
+   a data loss event for all stateful services.
+
+**Affected StatefulSets** (all have `volumeClaimTemplates`):
+`mariadb`, `redis`, `rabbitmq`, `zookeeper`, `solr`, `victoriametrics`,
+`collectorredis`, `zenhub` (ZODB cache), `zeneventserver` (ZEP index),
+`zenjobs` (job state), and the `zope-var` PVC used by the `zope` Deployment.
+
+**This deployment is designed for single-node k3s clusters.** The anti-affinity
+rules and rolling update strategies are production-grade and work correctly at
+scale, but multi-node scheduling of stateful pods requires distributed storage.
+
+**Distributed storage options for multi-node deployments:**
+
+| Option | Notes |
+|---|---|
+| [Longhorn](https://longhorn.io/) | Recommended for k3s — lightweight, built-in block replication, same `storageClassName` swap |
+| NFS with a shared storage class | Simplest operationally; NFS server is a SPOF; suits read-heavy workloads |
+| Cloud block storage (EBS, GCE PD, Azure Disk) | Node-local like local-path; requires pod affinity rules to co-locate pod and disk |
+
+To migrate from local-path to Longhorn (or any other provisioner), update the
+`storageClassName` in each `volumeClaimTemplate`. Existing PVC data must be
+migrated manually (snapshot → restore, or backup/restore via Velero).
+
 ### Solr SOLR_HOST — must be set to stable StatefulSet DNS name
 
 Without `SOLR_HOST` set, Solr auto-detects its hostname using
