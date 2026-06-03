@@ -501,6 +501,33 @@ data:
     </mysql>
 
   # -------------------------------------------------------------------------
+  # zodb_db_main_init.conf / zodb_db_session_init.conf
+  # Used exclusively by zope's zodb-init initContainer during fresh-install
+  # ZODB bootstrapping. Identical to the standard versions except the host
+  # uses the headless per-pod DNS (mariadb-0.mariadb-headless...) instead
+  # of the ClusterIP Service. The ClusterIP Service has no endpoints while
+  # mariadb-0 is NotReady (readiness probe gates on object_state having rows),
+  # so zenbuild must bypass the ClusterIP to reach the pod directly.
+  # -------------------------------------------------------------------------
+  zodb_db_main_init.conf: |
+    <mysql>
+        host    mariadb-0.mariadb-headless.zenoss.svc.cluster.local
+        port    3306
+        user    zenoss
+        passwd  zenoss
+        db      zodb
+    </mysql>
+
+  zodb_db_session_init.conf: |
+    <mysql>
+        host    mariadb-0.mariadb-headless.zenoss.svc.cluster.local
+        port    3306
+        user    zenoss
+        passwd  zenoss
+        db      zodb_session
+    </mysql>
+
+  # -------------------------------------------------------------------------
   # zope.conf — Full Zope configuration
   # -------------------------------------------------------------------------
   # CC source: Zope ConfigFiles["/opt/zenoss/etc/zope.conf"]

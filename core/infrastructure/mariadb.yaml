@@ -133,6 +133,11 @@ metadata:
     tier: infrastructure
 spec:
   clusterIP: None
+  # publishNotReadyAddresses ensures mariadb-0.mariadb-headless DNS resolves
+  # even when mariadb-0 is NotReady. Required so zope's zodb-init initContainer
+  # can reach the pod directly via headless DNS to run zenbuild --xml without
+  # going through the ClusterIP Service (which has no endpoints when NotReady).
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: mariadb
   ports:

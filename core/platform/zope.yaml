@@ -152,9 +152,10 @@ spec:
             - /bin/bash
             - -c
             - |
-              echo "Waiting for MariaDB (ping)..."
-              until mysqladmin ping -h mariadb.zenoss.svc.cluster.local \
-                                    --silent 2>/dev/null; do
+              echo "Waiting for MariaDB (ping via headless DNS)..."
+              until mysqladmin ping \
+                -h mariadb-0.mariadb-headless.zenoss.svc.cluster.local \
+                --silent 2>/dev/null; do
                 echo "MariaDB not pingable, retrying in 5s..."
                 sleep 5
               done
@@ -183,7 +184,7 @@ spec:
             - |
               echo "Checking ZODB initialization state..."
               COUNT=$(mysql -u zenoss -pzenoss \
-                -h mariadb.zenoss.svc.cluster.local zodb \
+                -h mariadb-0.mariadb-headless.zenoss.svc.cluster.local zodb \
                 --skip-column-names \
                 -e "SELECT COUNT(*) FROM object_state;" 2>/dev/null || echo "0")
               if [ "${COUNT:-0}" -eq 0 ] 2>/dev/null; then
@@ -205,6 +206,16 @@ spec:
             - name: zenoss-config
               mountPath: /opt/zenoss/etc/global.conf
               subPath: global.conf
+            # Override the standard ZODB conn configs with headless-DNS versions.
+            # The standard versions use the ClusterIP Service, which has no
+            # endpoints while mariadb is NotReady. zenbuild reads these via
+            # zope.conf %include — the subPath mounts shadow the image's files.
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zodb_db_main.conf
+              subPath: zodb_db_main_init.conf
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zodb_db_session.conf
+              subPath: zodb_db_session_init.conf
 
         # -----------------------------------------------------------------------
         # ensure-solr-collection
