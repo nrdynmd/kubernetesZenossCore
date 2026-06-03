@@ -51,10 +51,9 @@ replicas will spread pods across nodes automatically.
 Three tiers, deployed in dependency order:
 
 ```
-core/
-├── infrastructure/    # Databases, queues, search, metrics storage
-├── platform/          # Zenoss application services + UI
-└── collector/         # Metric collection agents (one set per collector host)
+infrastructure/    # Databases, queues, search, metrics storage
+platform/          # Zenoss application services + UI
+collector/         # Metric collection agents (one set per collector host)
 ```
 
 ### Infrastructure Tier
@@ -96,7 +95,7 @@ core/
 | zenping | ICMP ping collector |
 
 Additional collector daemons (zenperfsnmp, zenprocess, zenpython, etc.) follow the
-same pattern as zenping. See `core/collector/README.md`.
+same pattern as zenping. See `collector/README.md`.
 
 ---
 
@@ -131,7 +130,7 @@ kubectl apply -f configmap.yaml
 ### 4. Deploy infrastructure tier
 
 ```bash
-kubectl apply -f core/infrastructure/
+kubectl apply -f infrastructure/
 # Wait for all pods to reach 1/1 Running (~2 minutes)
 kubectl get pods -n zenoss -l tier=infrastructure --watch
 ```
@@ -139,7 +138,7 @@ kubectl get pods -n zenoss -l tier=infrastructure --watch
 ### 5. Deploy platform tier
 
 ```bash
-kubectl apply -f core/platform/
+kubectl apply -f platform/
 # Wait for all pods — first boot takes ~5 minutes
 # zope runs catalog-reindex automatically (~80 seconds)
 kubectl get pods -n zenoss --watch
@@ -149,8 +148,8 @@ kubectl get pods -n zenoss --watch
 
 ```bash
 # Apply the in-cluster collector ConfigMap
-kubectl apply -f core/collector/configmap-collector.yaml
-kubectl apply -f core/collector/
+kubectl apply -f collector/configmap-collector.yaml
+kubectl apply -f collector/
 ```
 
 ### 7. Access the UI
@@ -178,36 +177,35 @@ zenoss-k8s/
 ├── configmap.yaml               # All platform service configuration
 ├── configmap-collector-example.yaml  # Template for remote collector ConfigMap
 ├── secrets.yaml.example         # Credential template (do not commit secrets.yaml)
-├── core/
-│   ├── infrastructure/
-│   │   ├── OPERATIONS.md        # Infrastructure ops reference
-│   │   ├── mariadb.yaml
-│   │   ├── redis.yaml
-│   │   ├── rabbitmq.yaml
-│   │   ├── memcached.yaml
-│   │   ├── zookeeper.yaml
-│   │   ├── solr.yaml
-│   │   ├── victoriametrics.yaml
-│   │   └── opentsdb-proxy.yaml
-│   ├── platform/
-│   │   ├── OPERATIONS.md        # Platform ops reference, known workarounds
-│   │   ├── zeneventserver.yaml
-│   │   ├── zeneventd.yaml
-│   │   ├── zenhub.yaml
-│   │   ├── zenhubworker.yaml
-│   │   ├── zenjobs.yaml
-│   │   ├── zenactiond.yaml
-│   │   ├── zope.yaml
-│   │   ├── metricconsumer.yaml
-│   │   ├── centralquery.yaml
-│   │   ├── metricshipper.yaml
-│   │   └── zproxy.yaml
-│   └── collector/
-│       ├── README.md            # Collector design and customization guide
-│       ├── configmap-collector.yaml   # In-cluster (localhost) collector ConfigMap
-│       ├── collectorredis.yaml
-│       ├── metricshipper.yaml
-│       └── zenping.yaml
+├── infrastructure/
+│   ├── OPERATIONS.md        # Infrastructure ops reference
+│   ├── mariadb.yaml
+│   ├── redis.yaml
+│   ├── rabbitmq.yaml
+│   ├── memcached.yaml
+│   ├── zookeeper.yaml
+│   ├── solr.yaml
+│   ├── victoriametrics.yaml
+│   └── opentsdb-proxy.yaml
+├── platform/
+│   ├── OPERATIONS.md        # Platform ops reference, known workarounds
+│   ├── zeneventserver.yaml
+│   ├── zeneventd.yaml
+│   ├── zenhub.yaml
+│   ├── zenhubworker.yaml
+│   ├── zenjobs.yaml
+│   ├── zenactiond.yaml
+│   ├── zope.yaml
+│   ├── metricconsumer.yaml
+│   ├── centralquery.yaml
+│   ├── metricshipper.yaml
+│   └── zproxy.yaml
+└── collector/
+    ├── README.md            # Collector design and customization guide
+    ├── configmap-collector.yaml   # In-cluster (localhost) collector ConfigMap
+    ├── collectorredis.yaml
+    ├── metricshipper.yaml
+    └── zenping.yaml
 ```
 
 ---
@@ -250,7 +248,7 @@ is recommended for k3s). Affected StatefulSets: `mariadb`, `redis`, `rabbitmq`,
 **opentsdb-proxy shim** — MetricConsumer's connection pool sends a raw OpenTSDB telnet
 `version\n` command to validate connections. VictoriaMetrics does not implement this
 command. The proxy intercepts `version\n` and returns a stub response; all other traffic
-passes through. See `core/infrastructure/opentsdb-proxy.yaml`.
+passes through. See `infrastructure/opentsdb-proxy.yaml`.
 
 **Solr catalog auto-reindex** — When the Solr `zenoss_model` collection is recreated
 (e.g., after a stale shard IP fix), the Zenoss model catalog is empty. The
@@ -267,6 +265,6 @@ deployments. See `ARCHITECTURE-PRINCIPLES.md` Known Gotchas.
 | [ARCHITECTURE-PRINCIPLES.md](ARCHITECTURE-PRINCIPLES.md) | Design principles, label strategy, service inventory, known gotchas |
 | [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) | Full narrative of the migration |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute, coding standards |
-| [core/infrastructure/OPERATIONS.md](core/infrastructure/OPERATIONS.md) | Infrastructure tier ops reference |
-| [core/platform/OPERATIONS.md](core/platform/OPERATIONS.md) | Platform tier ops reference, Solr recovery |
-| [core/collector/README.md](core/collector/README.md) | Collector deployment and customization |
+| [infrastructure/OPERATIONS.md](infrastructure/OPERATIONS.md) | Infrastructure tier ops reference |
+| [platform/OPERATIONS.md](platform/OPERATIONS.md) | Platform tier ops reference, Solr recovery |
+| [collector/README.md](collector/README.md) | Collector deployment and customization |

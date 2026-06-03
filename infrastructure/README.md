@@ -20,7 +20,7 @@ depend on services in this tier.
 ## Apply
 
 ```bash
-kubectl apply -f core/infrastructure/
+kubectl apply -f infrastructure/
 ```
 
 Wait for all pods to reach `1/1 Running` (~2 minutes):

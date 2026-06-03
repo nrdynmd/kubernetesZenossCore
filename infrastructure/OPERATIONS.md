@@ -1,4 +1,4 @@
-# Infrastructure Tier — Completion Report (core/infrastructure/)
+# Infrastructure Tier — Completion Report (infrastructure/)
 
 ## Pod Status
 
@@ -72,7 +72,7 @@ kubectl patch secret zenoss-secrets -n zenoss --type='json' \
 ```
 
 **Fixed permanently in rabbitmq.yaml:** `secrets.yaml` is gitignored so it cannot carry a fix.
-Instead, `rabbitmq.yaml` (both `core/infrastructure/` and `01-infrastructure/`) updated to
+Instead, `rabbitmq.yaml` (both `infrastructure/` and `01-infrastructure/`) updated to
 reference `key: AMQP_PASSWORD` (uppercase), matching the key defined in `secrets.yaml` and
 consistent with all other uppercase Secret keys. No manual `kubectl patch` needed on future
 cluster rebuilds.
@@ -97,7 +97,7 @@ as a Solr failure.
 ## Directory Structure Applied
 
 ```
-core/infrastructure/
+infrastructure/
   mariadb.yaml          StatefulSet + PDB + Service (ClusterIP + headless)
   redis.yaml            StatefulSet + PDB + Service (ClusterIP + headless)
   rabbitmq.yaml         StatefulSet + PDB + Service (ClusterIP + headless)
@@ -105,11 +105,11 @@ core/infrastructure/
   zookeeper.yaml        StatefulSet + PDB + Service (ClusterIP + headless)
   solr.yaml             StatefulSet + PDB + Service (ClusterIP + headless)
 
-core/ also includes:
+The repo root also includes:
   (no platform/ applied yet — see next tier)
 ```
 
-VictoriaMetrics (`victoriametrics.yaml`) was placed in `core/infrastructure/` rather
+VictoriaMetrics (`victoriametrics.yaml`) was placed in `infrastructure/` rather
 than a separate `data/` directory. It is applied alongside infrastructure.
 
 ---
@@ -119,7 +119,7 @@ than a separate `data/` directory. It is applied alongside infrastructure.
 ```bash
 kubectl apply -f configmap.yaml
 kubectl apply -f secrets.yaml       # apply manually — gitignored
-kubectl apply -f core/infrastructure/
+kubectl apply -f infrastructure/
 ```
 
 Wait for all pods to reach 1/1 Running (~2-3 minutes). Then validate.

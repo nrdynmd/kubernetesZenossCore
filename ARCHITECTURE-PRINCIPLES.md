@@ -190,7 +190,7 @@ volumes:
 The `zenoss-collector-config` ConfigMap contains a `global.conf` key with
 the full global.conf content, differing from the platform version only in
 the redis lines. The concrete in-cluster implementation is in
-`core/collector/configmap-collector.yaml`. For a remote collector template
+`collector/configmap-collector.yaml`. For a remote collector template
 with placeholder values, see `configmap-collector-example.yaml`.
 
 ```
@@ -294,7 +294,7 @@ failureThreshold for liveness is always <= failureThreshold for readiness.
 
 Complete list of every deployed service, its manifest, and workload type.
 
-### Infrastructure Tier (`core/infrastructure/`)
+### Infrastructure Tier (`infrastructure/`)
 
 | Service | Manifest | Type | Image | Ports |
 |---|---|---|---|---|
@@ -308,7 +308,7 @@ Complete list of every deployed service, its manifest, and workload type.
 | VictoriaMetrics | victoriametrics.yaml | StatefulSet | victoriametrics/victoria-metrics:v1.101.0 | 4242, 8428 |
 | opentsdb-proxy | opentsdb-proxy.yaml | Deployment | python:3.11-slim | 4242 |
 
-### Platform Tier (`core/platform/`)
+### Platform Tier (`platform/`)
 
 | Service | Manifest | Type | Image | Ports |
 |---|---|---|---|---|
@@ -324,7 +324,7 @@ Complete list of every deployed service, its manifest, and workload type.
 | MetricShipper | metricshipper.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | — |
 | zproxy | zproxy.yaml | Deployment | zenoss/core_6.3:6.3.2_1 | 8080 (NodePort 30980) |
 
-### Collector Tier (`core/collector/`)
+### Collector Tier (`collector/`)
 
 | Service | Manifest | Type | Image | Notes |
 |---|---|---|---|---|

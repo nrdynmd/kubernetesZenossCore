@@ -31,7 +31,7 @@
 ---
 # opentsdb-writer: used by metric-consumer for metric ingestion
 # Selector points to opentsdb-proxy, not VictoriaMetrics directly.
-# See core/infrastructure/opentsdb-proxy.yaml for why.
+# See infrastructure/opentsdb-proxy.yaml for why.
 apiVersion: v1
 kind: Service
 metadata:
@@ -52,7 +52,7 @@ spec:
 # opentsdb-reader: used by central-query for metric reads (GET /api/query)
 # Points to opentsdb-proxy, which translates OpenTSDB /api/query to
 # VictoriaMetrics /api/v1/query_range and converts the response format.
-# See core/infrastructure/opentsdb-proxy.yaml for the full implementation.
+# See infrastructure/opentsdb-proxy.yaml for the full implementation.
 apiVersion: v1
 kind: Service
 metadata:

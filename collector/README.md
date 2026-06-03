@@ -58,8 +58,8 @@ The included `configmap-collector.yaml` is pre-configured for the localhost
 collector running inside the same Kubernetes cluster:
 
 ```bash
-kubectl apply -f core/collector/configmap-collector.yaml
-kubectl apply -f core/collector/
+kubectl apply -f collector/configmap-collector.yaml
+kubectl apply -f collector/
 ```
 
 The `COLLECTOR_NAME` is `localhost` — matching the default collector configured

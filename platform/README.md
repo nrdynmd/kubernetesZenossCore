@@ -22,7 +22,7 @@ Depends entirely on the infrastructure tier being Running.
 ## Apply
 
 ```bash
-kubectl apply -f core/platform/
+kubectl apply -f platform/
 ```
 
 First boot takes ~5 minutes. The `zope` pod runs `catalog-reindex` automatically
@@ -94,6 +94,6 @@ On existing deployments, if the catalog is found empty (indicating data loss),
 
 **opentsdb-proxy** — MetricConsumer cannot connect directly to VictoriaMetrics
 due to an `OpenTsdbClientPool` `setTestOnBorrow` behavior. See
-`core/infrastructure/OPERATIONS.md` and `MIGRATION-JOURNEY.md`.
+`infrastructure/OPERATIONS.md` and `MIGRATION-JOURNEY.md`.
 
 For detailed operations see [OPERATIONS.md](OPERATIONS.md).

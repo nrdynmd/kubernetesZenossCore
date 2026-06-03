@@ -19,19 +19,19 @@ cp secrets.yaml.example secrets.yaml
 # Edit secrets.yaml with credentials (default "zenoss" is fine for dev)
 kubectl apply -f secrets.yaml
 kubectl apply -f configmap.yaml
-kubectl apply -f core/infrastructure/
+kubectl apply -f infrastructure/
 # Wait ~2 minutes for infrastructure
-kubectl apply -f core/platform/
+kubectl apply -f platform/
 # Wait ~5 minutes for platform (first boot runs catalog reindex)
-kubectl apply -f core/collector/configmap-collector.yaml
-kubectl apply -f core/collector/
+kubectl apply -f collector/configmap-collector.yaml
+kubectl apply -f collector/
 ```
 
 Access the UI at `http://<node-ip>:30980`. Default login: `admin` / `zenoss`.
 
 ## Adding a New Collector Daemon
 
-Zenoss collector daemons follow the pattern in `core/collector/zenping.yaml`.
+Zenoss collector daemons follow the pattern in `collector/zenping.yaml`.
 Key requirements for every new collector:
 
 **1. Use the correct image:**
@@ -105,7 +105,7 @@ For a collector running on a host outside the Kubernetes cluster:
 
 1. Copy `configmap-collector-example.yaml`, rename it, and fill in all `<...>` placeholders
 2. Apply it: `kubectl apply -f configmap-collector-<name>.yaml`
-3. Deploy the collector manifests from `core/collector/` against the remote host,
+3. Deploy the collector manifests from `collector/` against the remote host,
    substituting the service addresses for the externally reachable addresses of
    `zenhub`, `metricconsumer`, `mariadb`, etc.
 

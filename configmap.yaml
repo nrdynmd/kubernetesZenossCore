@@ -293,7 +293,7 @@ data:
   # -----------------------------------------------------------------------
   # metricshipper.yaml
   # Collector-tier MetricShipper: reads from collectorredis, posts to
-  # MetricConsumer. Mounted in core/collector/metricshipper.yaml pods.
+  # MetricConsumer. Mounted in collector/metricshipper.yaml pods.
   # -----------------------------------------------------------------------
   metricshipper.yaml: |
     redisurl: redis://collectorredis.zenoss.svc.cluster.local:6379/0/metrics2
@@ -305,7 +305,7 @@ data:
   # metricshipper-platform.yaml
   # Platform-tier MetricShipper: reads from central Redis (platform daemons
   # post metrics here), posts to MetricConsumer.
-  # Mounted in core/platform/metricshipper.yaml pods.
+  # Mounted in platform/metricshipper.yaml pods.
   # -----------------------------------------------------------------------
   metricshipper-platform.yaml: |
     redisurl: redis://redis.zenoss.svc.cluster.local:6379/0/metrics

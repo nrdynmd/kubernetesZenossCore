@@ -1,4 +1,4 @@
-# Platform Tier — Completion Report (core/platform/)
+# Platform Tier — Completion Report (platform/)
 
 ## Pod Status
 
@@ -228,7 +228,7 @@ the command or the tool exits with `EOFError: EOF when reading a line`.
 
 ```bash
 # After infrastructure tier is fully Running:
-kubectl apply -f core/platform/
+kubectl apply -f platform/
 
 # Wait for all pods to reach 1/1 Running (~5 minutes on first boot).
 # The zope pod runs catalog-reindex automatically (~80 seconds).
@@ -246,7 +246,7 @@ kubectl exec -n zenoss deployment/zope -- bash -c "
 
 ## Metrics Pipeline and CONTROLPLANE_CONSUMER_URL
 
-Three metrics pipeline services deployed in `core/platform/`:
+Three metrics pipeline services deployed in `platform/`:
 
 | Service | Port | Role |
 |---|---|---|
@@ -286,7 +286,7 @@ long-term replacement path.
 ### 1. ~~Collector metric pipeline not yet deployed~~ RESOLVED — see Resolved Issues
 
 ### 2. opentsdb-proxy shim needs long-term replacement
-`core/infrastructure/opentsdb-proxy.yaml` is a temporary TCP proxy that intercepts the
+`infrastructure/opentsdb-proxy.yaml` is a temporary TCP proxy that intercepts the
 OpenTSDB telnet `version\n` command before it reaches VictoriaMetrics. It exists because
 MetricConsumer's connection pool (`OpenTsdbClientPool`) hardcodes `setTestOnBorrow=true`
 and VictoriaMetrics does not implement the `version` command on its OpenTSDB port.
@@ -324,7 +324,7 @@ sending the raw TCP OpenTSDB telnet `version\n` command. VictoriaMetrics returns
 marks every connection invalid and never delivers one, so no metrics are ever written.
 Config-based fixes were investigated and confirmed impossible.
 
-**Fix:** Deployed `opentsdb-proxy` (Python TCP proxy, `core/infrastructure/opentsdb-proxy.yaml`)
+**Fix:** Deployed `opentsdb-proxy` (Python TCP proxy, `infrastructure/opentsdb-proxy.yaml`)
 that intercepts `version\n` anywhere in the client→upstream TCP stream and returns a stub
 plaintext response. All other data (`put` commands) is forwarded to VictoriaMetrics port 4242.
 The `opentsdb-writer` and `opentsdb-reader` Service selectors were updated to point to the proxy.

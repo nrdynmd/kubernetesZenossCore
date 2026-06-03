@@ -264,7 +264,7 @@ Only `zenping` is deployed as an example collector. A production deployment will
 - `zenpython` — Python-based collection framework (used by many ZenPacks)
 - `zenprocess` — process monitoring
 
-Each follows the pattern in `core/collector/zenping.yaml` and `CONTRIBUTING.md`.
+Each follows the pattern in `collector/zenping.yaml` and `CONTRIBUTING.md`.
 
 ### Grafana
 
