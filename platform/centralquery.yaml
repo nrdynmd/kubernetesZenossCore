@@ -93,7 +93,7 @@ spec:
           resources:
             requests:
               memory: "1Gi"
-              cpu: "250m"
+              cpu: "50m"
             limits:
               memory: "4500Mi"   # JVM Xmx4096m + Xms1024m + headroom
               cpu: "4000m"

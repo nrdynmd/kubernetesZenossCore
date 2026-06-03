@@ -132,10 +132,10 @@ spec:
 
           resources:
             requests:
-              memory: "1Gi"
-              cpu: "250m"
+              memory: "64Mi"
+              cpu: "25m"
             limits:
-              memory: "1536Mi"
+              memory: "256Mi"
               cpu: "1000m"
 
           # readinessProbe using original ControlCenter health check
@@ -265,10 +265,10 @@ spec:
 
           resources:
             requests:
-              memory: "256Mi"
-              cpu: "100m"
+              memory: "16Mi"
+              cpu: "25m"
             limits:
-              memory: "512Mi"
+              memory: "128Mi"
               cpu: "500m"
 
           readinessProbe:

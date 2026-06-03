@@ -260,8 +260,8 @@ spec:
           # Limits are generous to avoid throttling on a capable node.
           resources:
             requests:
-              memory: "1Gi"
-              cpu: "500m"
+              memory: "256Mi"
+              cpu: "50m"
             limits:
               memory: "2Gi"
               cpu: "2000m"

@@ -151,10 +151,10 @@ spec:
             - -search.maxStalenessInterval=5m
           resources:
             requests:
-              memory: "512Mi"
-              cpu: "250m"
+              memory: "64Mi"
+              cpu: "25m"
             limits:
-              memory: "2Gi"
+              memory: "256Mi"
               cpu: "1000m"
           ports:
             - name: http

@@ -27,11 +27,15 @@ architecture decisions, challenges encountered, and lessons learned.
 
 | Resource | Minimum | Tested On |
 |---|---|---|
-| RAM | 12 GB | 16 GB |
-| CPU | 6 cores | 8 vCPU |
+| RAM | 8 GB | 16 GB |
+| CPU | 4 cores | 8 vCPU |
 | Disk | 100 GB | 320 GB SSD |
 | Kubernetes | 1.24+ | k3s (single node) |
 | Namespace | `zenoss` | — |
+
+Observed steady-state usage across all 33 pods: ~4.7 GiB RAM, ~526m CPU. The 8 GB / 4-core
+minimum accounts for k3s system overhead and first-boot burst (zenbuild, catalog-reindex)
+which can briefly peak significantly higher than steady-state.
 
 All services run in the `zenoss` namespace on a single node. The anti-affinity
 rules on every pod spec are production-grade — scaling any Deployment to multiple
