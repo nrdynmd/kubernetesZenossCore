@@ -188,9 +188,21 @@ spec:
                 --skip-column-names \
                 -e "SELECT COUNT(*) FROM object_state;" 2>/dev/null || echo "0")
               if [ "${COUNT:-0}" -eq 0 ] 2>/dev/null; then
-                echo "ZODB uninitialized (object_state: ${COUNT:-missing}) — running zenbuild --xml..."
+                echo "ZODB uninitialized — running zenbuild --xml..."
                 export PATH=$PATH:/opt/zenoss/bin
+                # zenbuild reads connection params from global.conf (not
+                # zodb_db_main.conf). The configmap global.conf has the
+                # ClusterIP hostname, which has no endpoints while mariadb is
+                # NotReady. Mount it to /tmp and write a modified copy with
+                # the headless per-pod hostname before running zenbuild.
+                sed 's|^zodb-host .*|zodb-host mariadb-0.mariadb-headless.zenoss.svc.cluster.local|' \
+                  /tmp/global-configmap.conf > /opt/zenoss/etc/global.conf
                 zenbuild --xml
+                RC=$?
+                if [ $RC -ne 0 ]; then
+                  echo "ERROR: zenbuild --xml exited $RC" >&2
+                  exit $RC
+                fi
                 echo "zenbuild complete — ZODB initialized."
               else
                 echo "ZODB already initialized ($COUNT objects), skipping."
@@ -204,18 +216,8 @@ spec:
             - name: zope-var
               mountPath: /opt/zenoss/var
             - name: zenoss-config
-              mountPath: /opt/zenoss/etc/global.conf
+              mountPath: /tmp/global-configmap.conf
               subPath: global.conf
-            # Override the standard ZODB conn configs with headless-DNS versions.
-            # The standard versions use the ClusterIP Service, which has no
-            # endpoints while mariadb is NotReady. zenbuild reads these via
-            # zope.conf %include — the subPath mounts shadow the image's files.
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/zodb_db_main.conf
-              subPath: zodb_db_main_init.conf
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/zodb_db_session.conf
-              subPath: zodb_db_session_init.conf
 
         # -----------------------------------------------------------------------
         # ensure-solr-collection
