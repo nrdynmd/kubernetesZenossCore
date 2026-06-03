@@ -331,3 +331,85 @@ consult this flag.
 **VictoriaMetrics is the right call.** Four services (ZooKeeper+HBase+OpenTSDB) replaced by
 one, with better performance and half the RAM. The only cost was the `opentsdb-proxy` shim
 for the `version` command. That shim is ~60 lines of Python and will outlive HBase by years.
+
+---
+
+## VictoriaMetrics and External Dashboarding
+
+### Why VictoriaMetrics Was Chosen
+
+VictoriaMetrics was chosen for three reasons beyond simply replacing HBase + OpenTSDB:
+
+1. **Native OpenTSDB ingest protocol.** MetricConsumer, MetricShipper, and CentralQuery all
+   speak OpenTSDB. VictoriaMetrics accepts OpenTSDB telnet `put` commands on port 4242 and
+   the OpenTSDB HTTP API on port 8428. Zero changes required to the Zenoss metric pipeline.
+
+2. **Single binary, minimal footprint.** Replaces four services (ZooKeeper coordination,
+   HBase HMaster, HBase RegionServer, OpenTSDB) with one pod using ~64–256 MiB RAM at
+   steady state. This was the single biggest resource win in the migration.
+
+3. **Prometheus-compatible API.** VictoriaMetrics exposes a full Prometheus-compatible
+   HTTP API on port 8428 — the same port as its built-in UI (`/vmui`). This was a deliberate
+   choice to make external dashboarding tools a zero-infrastructure addition.
+
+### Two Access Patterns for Metric Data
+
+The deployment supports two parallel access patterns for time-series data:
+
+```
+                         ┌─────────────────────────────────┐
+                         │       VictoriaMetrics            │
+                         │    victoriametrics:4242 (ingest)  │
+                         │    victoriametrics:8428 (query)   │
+                         └──────────┬──────────────┬─────────┘
+                                    │              │
+                    ┌───────────────┘              └──────────────────┐
+                    ▼                                                  ▼
+         Legacy OpenTSDB path                         Prometheus-native path
+         (Zenoss UI graphs)                           (external tools)
+                    │                                                  │
+         CentralQuery :8888                            Grafana, Perses, Netdata,
+              │                                        or any PromQL client
+         opentsdb-proxy :4242                          connects directly to
+              │                                        victoriametrics:8428
+         VictoriaMetrics :4242
+```
+
+**Legacy path (Zenoss UI):** CentralQuery makes OpenTSDB-format HTTP queries. These are
+routed through `opentsdb-proxy` for the telnet write path. The query path goes directly to
+VictoriaMetrics's OpenTSDB query endpoint.
+
+**Prometheus-native path (external tools):** Any Prometheus-compatible tool can connect
+directly to `victoriametrics.zenoss.svc.cluster.local:8428` without any proxy or adapter.
+VictoriaMetrics's MetricsQL is a superset of PromQL — standard PromQL queries work as-is.
+
+### Connecting an External Dashboarding Tool
+
+To expose VictoriaMetrics to a dashboarding tool running outside the cluster, add a
+NodePort to the `victoriametrics` Service:
+
+```bash
+kubectl patch service victoriametrics -n zenoss \
+  --type='json' \
+  -p='[{"op":"add","path":"/spec/ports/-","value":{"name":"http-external","port":8428,"nodePort":30842,"protocol":"TCP"}}]'
+# Then change type to NodePort if needed
+```
+
+Or add an Ingress that routes `/victoriametrics` to `victoriametrics:8428`.
+
+In Grafana, add a Prometheus datasource with URL `http://<node-ip>:30842`. All device
+metrics (pong RTT, SNMP counters, etc.) are queryable immediately.
+
+### The opentsdb-proxy Is Temporary
+
+The `opentsdb-proxy` shim exists because MetricConsumer's Java connection pool hardcodes
+`setTestOnBorrow=true` and validates connections by sending the raw OpenTSDB telnet
+`version\n` command, which VictoriaMetrics does not implement.
+
+The proxy is a temporary bridge on the **write path only** (MetricConsumer → VictoriaMetrics).
+The long-term vision is to remove the OpenTSDB protocol dependency entirely by switching
+MetricConsumer to VictoriaMetrics's native Prometheus remote-write API (`POST /api/v1/write`
+on port 8428). That change removes the proxy, removes the protocol mismatch, and makes the
+write path and query path symmetric: both use the Prometheus/MetricsQL API.
+
+Until that change is made, `opentsdb-proxy` must remain deployed.

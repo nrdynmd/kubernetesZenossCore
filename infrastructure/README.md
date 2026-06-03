@@ -60,16 +60,46 @@ kubectl exec -n zenoss statefulset/victoriametrics -- \
 
 ## Resource Requirements
 
+Observed steady-state requests (sized from actual usage on a single-device test deployment):
+
 | Service | Memory Request | CPU Request | PVC Size |
 |---|---|---|---|
-| MariaDB | 1 Gi | 500m | 20 Gi |
-| Redis | 256 Mi | 100m | 5 Gi |
-| RabbitMQ | 512 Mi | 250m | 10 Gi |
-| Memcached | 128 Mi | 100m | — |
-| Memcached-Session | 128 Mi | 100m | — |
-| ZooKeeper | 512 Mi | 250m | 5 Gi (data) + 5 Gi (datalog) |
-| Solr | 512 Mi | 250m | 10 Gi |
-| VictoriaMetrics | 512 Mi | 250m | 50 Gi |
+| MariaDB | 256 Mi | 50m | 20 Gi |
+| Redis | 32 Mi | 50m | 5 Gi |
+| RabbitMQ | 512 Mi | 100m | 10 Gi |
+| Memcached | 64 Mi | 25m | — |
+| Memcached-Session | 16 Mi | 25m | — |
+| ZooKeeper | 256 Mi | 25m | 5 Gi (data) + 5 Gi (datalog) |
+| Solr | 1 Gi | 25m | 10 Gi |
+| VictoriaMetrics | 64 Mi | 25m | 50 Gi |
+
+Limits are set generously above requests to absorb burst. Requests will need to increase
+for production deployments monitoring many devices — MariaDB, Redis, and Solr in particular
+scale with model size.
+
+## VictoriaMetrics and External Dashboarding
+
+VictoriaMetrics was chosen to replace the original HBase + OpenTSDB 4-service stack. Beyond
+the resource savings, it exposes a **Prometheus-compatible API on port 8428**, enabling two
+parallel access patterns:
+
+| Path | Who Uses It | Protocol |
+|---|---|---|
+| Legacy (write): MetricConsumer → opentsdb-proxy → VictoriaMetrics:4242 | Zenoss metric ingestion | OpenTSDB telnet |
+| Legacy (read): CentralQuery → VictoriaMetrics:8428 | Zenoss UI performance graphs | OpenTSDB HTTP |
+| Prometheus-native: external tool → VictoriaMetrics:8428 | Grafana, Perses, any PromQL client | PromQL / MetricsQL |
+
+The `opentsdb-proxy` is only required for the write path (MetricConsumer's connection pool
+sends a `version\n` command that VictoriaMetrics does not implement). External dashboarding
+tools connect **directly** to VictoriaMetrics port 8428 — no proxy needed.
+
+To connect Grafana or another tool, add a NodePort or Ingress on port 8428 and configure
+a Prometheus datasource. All device metrics are immediately queryable. The built-in
+VictoriaMetrics UI is also available at `http://victoriametrics:8428/vmui` from within
+the cluster.
+
+See [MIGRATION-JOURNEY.md](../MIGRATION-JOURNEY.md) for full context on the VictoriaMetrics
+decision and the long-term plan to remove the opentsdb-proxy.
 
 ## Notes
 
