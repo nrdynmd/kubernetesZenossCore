@@ -1,25 +1,47 @@
 # Zenoss Core 6.3.2 — Kubernetes Migration
 
-A complete, production-grade migration of [Zenoss Core](https://sourceforge.net/projects/zenoss/)
-6.3.2 from its native ControlCenter orchestrator to Kubernetes. All 25+ services are
-translated to standard Kubernetes manifests — no Helm, no operators, no custom controllers.
+A Kubernetes learning exercise: porting [Zenoss Core](https://sourceforge.net/projects/zenoss/)
+6.3.2 from its native ControlCenter orchestrator to standard Kubernetes manifests — no Helm,
+no operators, no custom controllers.
 
 ---
 
 ## What This Is
 
-Zenoss Core is an open-source IT monitoring platform. Its original deployment model
-uses ControlCenter, a proprietary Docker-based orchestrator. This repository contains
-a complete translation of the ControlCenter service manifest into Kubernetes resources,
-covering every service in the Zenoss stack.
+Zenoss Core is an open-source IT monitoring platform. Its original deployment uses
+ControlCenter (CC), a proprietary Docker-based orchestrator that is end-of-life and requires
+a specific old version of Docker to run. This repository is a complete translation of the CC
+service manifest into standard Kubernetes resources: StatefulSets, Deployments, ConfigMaps,
+Secrets, Services, initContainers, readiness probes — the full set of primitives.
+
+**The goal was to understand how a real-world, multi-service application maps to Kubernetes** —
+not to produce a supported distribution or a drop-in replacement for CC. Zenoss Core is a
+good subject because it has genuine complexity: 25+ services, multiple data pipelines,
+stateful and stateless workloads, startup ordering dependencies, and a legacy architecture
+that predates container-native patterns.
+
+**What works:** core monitoring functionality is operational. Device discovery, event
+processing, performance metric collection and graphing, and collector daemons all function.
+The full metric pipeline (collector → Redis → MetricShipper → MetricConsumer → VictoriaMetrics
+→ CentralQuery → UI) is validated end-to-end. ZEP heartbeats, ZODB integrity, and Solr catalog
+are confirmed clean on fresh installs.
+
+**What has gaps:** ZenPack installation requires a custom image build (not supported in
+running pods), the ControlCenter UI Advanced tab is unavailable, there is no TLS, job logs
+are not shared between pods, and default credentials are well-known defaults. See
+[KNOWN-GAPS.md](KNOWN-GAPS.md) for the full list with workarounds and long-term fix paths.
+
+**What was learned:** startup ordering in Kubernetes is a first-class problem, silent data
+pipeline failures are the hardest bugs, and replacing four HBase/OpenTSDB services with a
+single VictoriaMetrics binary was the right call. See [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md)
+for the full narrative.
 
 The migration replaces the HBase + OpenTSDB metrics storage stack with
-[VictoriaMetrics](https://victoriametrics.com/), a modern single-binary time-series
-database that speaks the OpenTSDB protocol natively. All other services use the
-original `zenoss/core_6.3:6.3.2_1` Docker image.
-
-See [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) for the full narrative, including
-architecture decisions, challenges encountered, and lessons learned.
+[VictoriaMetrics](https://victoriametrics.com/), a modern single-binary time-series database
+that speaks the OpenTSDB protocol natively. All other services use the original
+`zenoss/core_6.3:6.3.2_1` Docker image. VictoriaMetrics also exposes a Prometheus-compatible
+API on port 8428, making it straightforward to connect Grafana or any other Prometheus-compatible
+dashboarding tool alongside the native Zenoss UI.
 
 ---
 
@@ -117,7 +139,7 @@ same pattern as zenping. See `collector/README.md`.
 ```bash
 # A running Kubernetes cluster (k3s, kind, or any distribution)
 # kubectl configured to reach the cluster
-# ~12 GB RAM available in the cluster
+# ~8 GB RAM minimum; see INSTALL.md for full prerequisites
 ```
 
 ### 2. Create namespace and apply secrets
@@ -180,6 +202,8 @@ curl http://<your-cluster-node-ip>:30980/zport/dmd
 ```
 zenoss-k8s/
 ├── README.md
+├── INSTALL.md                   # Step-by-step installation guide
+├── KNOWN-GAPS.md                # Known functional gaps and workarounds
 ├── ARCHITECTURE-PRINCIPLES.md   # Design decisions, label strategy, service inventory
 ├── MIGRATION-JOURNEY.md         # Full migration narrative
 ├── CONTRIBUTING.md
@@ -273,9 +297,11 @@ deployments. See `ARCHITECTURE-PRINCIPLES.md` Known Gotchas.
 
 | Document | Purpose |
 |---|---|
+| [INSTALL.md](INSTALL.md) | Step-by-step installation, first boot sequence, troubleshooting |
+| [KNOWN-GAPS.md](KNOWN-GAPS.md) | Known functional gaps, workarounds, and long-term fix paths |
 | [ARCHITECTURE-PRINCIPLES.md](ARCHITECTURE-PRINCIPLES.md) | Design principles, label strategy, service inventory, known gotchas |
-| [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) | Full narrative of the migration |
+| [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) | Full narrative of the migration — decisions, failures, lessons learned |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute, coding standards |
 | [infrastructure/OPERATIONS.md](infrastructure/OPERATIONS.md) | Infrastructure tier ops reference |
-| [platform/OPERATIONS.md](platform/OPERATIONS.md) | Platform tier ops reference, Solr recovery |
+| [platform/OPERATIONS.md](platform/OPERATIONS.md) | Platform tier ops reference, Solr recovery, boot sequence |
 | [collector/README.md](collector/README.md) | Collector deployment and customization |
