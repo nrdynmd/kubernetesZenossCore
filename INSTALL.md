@@ -247,6 +247,8 @@ Watch zope's initContainers as they run:
 
 ```bash
 # See which initContainer is currently running
+# STATUS column shows Init:N/5 — maps to: fix-permissions, wait-for-mariadb,
+# zodb-init, ensure-solr-collection, catalog-reindex
 kubectl get pod -n zenoss -l app.kubernetes.io/name=zope
 
 # Stream zodb-init logs (most of the wait time is here)
@@ -255,6 +257,10 @@ kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c zodb-init --follow
 # Stream catalog-reindex logs
 kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c catalog-reindex --follow
 ```
+
+For a technical deep-dive into initContainer internals, mariadb readiness gating,
+expected log patterns, and diagnosis of stalls, see
+[platform/OPERATIONS.md — Fresh Install Boot Sequence](platform/OPERATIONS.md).
 
 ### Subsequent Restarts
 
