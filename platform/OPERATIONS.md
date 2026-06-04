@@ -49,6 +49,15 @@ kubectl apply -f platform/
     │       object_state has rows → mariadb Ready → ClusterIP has endpoints
     │       ALL platform pods blocked on wait-for-mariadb unblock simultaneously
     │
+    ├─ create-admin-user  opens ZODB via Zope2.configure()/Zope2.app()
+    │   checks app.acl_users.userManager.listUserIds() for 'admin'
+    │   → fresh install: calls doAddUser('admin', $ZENOSS_ADMIN_PASSWORD) on root PAS
+    │       assigns Manager + ZenManager roles via root roleManager
+    │       commits and exits (~30 sec)
+    │   → restart: admin already present, transaction.abort(), exits immediately
+    │   WHY root acl_users: pasmonkey.py routes admin auth to getPhysicalRoot().acl_users,
+    │   not zport.acl_users — admin must exist at the root PAS level for login to work
+    │
     ├─ ensure-solr-collection
     │   Phase 1: polls Solr Collections API until HTTP 200
     │   Phase 2: polls zenoss_model SELECT until "status":0 (SolrCloud shard leader election)
@@ -88,6 +97,18 @@ Checking ZODB initialization state...
 ZODB uninitialized — running zenbuild --xml...
 # ... zenbuild output (several minutes) ...
 zenbuild complete — ZODB initialized.
+```
+
+**zope — create-admin-user on fresh install:**
+```
+# kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c create-admin-user
+Admin user created successfully in root acl_users.
+```
+
+**zope — create-admin-user on restart (admin already exists):**
+```
+# kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c create-admin-user
+Admin user already exists in root acl_users, skipping.
 ```
 
 **zope — catalog-reindex on fresh install:**

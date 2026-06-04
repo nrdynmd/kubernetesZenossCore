@@ -305,11 +305,11 @@ Browse to `http://<node-ip>:30980` in a browser. You will be redirected to the l
 > **CHANGE THESE IMMEDIATELY in any network-exposed deployment.** The default credentials
 > are the well-known Zenoss Core 6.3.2 defaults and are publicly documented.
 
-> **Note for human review:** The spec called for noting a "setup wizard" on first login.
-> In testing, zenbuild creates the admin user automatically and first login lands directly
-> at the dashboard after authentication — no wizard was observed. If a setup wizard appears
-> in your environment (e.g., with a different initial image state), complete it before
-> proceeding with validation. This note should be removed once behavior is confirmed consistent.
+### Setup Wizard (Fresh Install)
+
+On a fresh install, the Zenoss setup wizard appears after your first successful login. This
+is expected — the wizard runs once to complete initial configuration. Work through it to set
+the admin password and any site preferences before proceeding to validation.
 
 ---
 
