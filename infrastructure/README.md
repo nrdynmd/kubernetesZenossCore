@@ -7,7 +7,7 @@ depend on services in this tier.
 
 | Service | Manifest | Type | Image | Port(s) |
 |---|---|---|---|---|
-| MariaDB | mariadb.yaml | StatefulSet | mariadb:10.6 | 3306 |
+| MariaDB | mariadb.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 3306 |
 | Redis | redis.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 6379 |
 | RabbitMQ | rabbitmq.yaml | StatefulSet | rabbitmq:3-management | 5672, 15672 |
 | Memcached | memcached.yaml | Deployment | memcached:1.6-alpine | 11211 |
@@ -64,7 +64,7 @@ Observed steady-state requests (sized from actual usage on a single-device test 
 
 | Service | Memory Request | CPU Request | PVC Size |
 |---|---|---|---|
-| MariaDB | 256 Mi | 50m | 20 Gi |
+| MariaDB | 1Gi | 500m | 20 Gi |
 | Redis | 32 Mi | 50m | 5 Gi |
 | RabbitMQ | 512 Mi | 100m | 10 Gi |
 | Memcached | 64 Mi | 25m | — |
@@ -86,11 +86,13 @@ parallel access patterns:
 | Path | Who Uses It | Protocol |
 |---|---|---|
 | Legacy (write): MetricConsumer → opentsdb-proxy → VictoriaMetrics:4242 | Zenoss metric ingestion | OpenTSDB telnet |
-| Legacy (read): CentralQuery → VictoriaMetrics:8428 | Zenoss UI performance graphs | OpenTSDB HTTP |
+| Legacy (read): CentralQuery → opentsdb-proxy → VictoriaMetrics:8428 | Zenoss UI performance graphs | OpenTSDB HTTP → PromQL |
 | Prometheus-native: external tool → VictoriaMetrics:8428 | Grafana, Perses, any PromQL client | PromQL / MetricsQL |
 
-The `opentsdb-proxy` is only required for the write path (MetricConsumer's connection pool
-sends a `version\n` command that VictoriaMetrics does not implement). External dashboarding
+The `opentsdb-proxy` serves two roles. On the **write path**, it intercepts MetricConsumer's
+`version\n` connection-pool validation command that VictoriaMetrics does not implement. On
+the **read path**, it translates CentralQuery's OpenTSDB HTTP `/api/query` requests to
+VictoriaMetrics PromQL and converts responses back to OpenTSDB format. External dashboarding
 tools connect **directly** to VictoriaMetrics port 8428 — no proxy needed.
 
 To connect Grafana or another tool, add a NodePort or Ingress on port 8428 and configure
@@ -103,19 +105,23 @@ decision and the long-term plan to remove the opentsdb-proxy.
 
 ## Notes
 
-**MariaDB image change:** The original Zenoss ControlCenter deployment bundled
-MariaDB 5.5 inside `zenoss/core_6.3:6.3.2_1`. This is replaced with the official
-`mariadb:10.6` image which is actively maintained and supports the modern connection
-pool configuration that Zenoss 6.x relies on. See `mariadb.yaml` for migration details.
+**MariaDB:** The deployment uses the MariaDB bundled inside `zenoss/core_6.3:6.3.2_1` via
+a `db-bootstrap` initContainer that copies the pre-built data directory from the image to
+the PVC on first start. This preserves the pre-initialized ZODB schema, ZenPack
+registrations, and device class hierarchy that Zenoss expects — eliminating the need for
+a first-run `zenbuild` initialization step.
 
 **VictoriaMetrics replaces HBase + OpenTSDB:** The original Tier 02 plan used
 ZooKeeper + HMaster + RegionServer + OpenTSDB (4 services, ~4 GB RAM). VictoriaMetrics
 replaces all four with a single binary that speaks the OpenTSDB protocol natively.
 See `MIGRATION-JOURNEY.md` for details.
 
-**opentsdb-proxy:** MetricConsumer's connection pool validates connections by sending
-a raw OpenTSDB telnet `version\n` command. VictoriaMetrics does not implement this
-command. The proxy intercepts it and returns a stub response. See `opentsdb-proxy.yaml`.
+**opentsdb-proxy:** Serves two purposes. On the write path, MetricConsumer's connection
+pool validates connections by sending an OpenTSDB telnet `version\n` command that
+VictoriaMetrics does not implement — the proxy intercepts and returns a stub response. On
+the read path, CentralQuery queries metrics via the OpenTSDB HTTP `/api/query` endpoint
+which VictoriaMetrics also does not implement — the proxy translates to VictoriaMetrics
+PromQL and converts responses back to OpenTSDB format. See `opentsdb-proxy.yaml`.
 
 **ZooKeeper scope:** This ZooKeeper is only for Solr coordination. It is not
 related to the original HBase ZooKeeper (that stack was replaced by VictoriaMetrics).

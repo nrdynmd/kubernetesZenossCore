@@ -37,9 +37,50 @@ to multi-node clusters without modification — `podAntiAffinity` rules are `pre
 
 ### Community Benefit
 
-Zenoss has a large installed base of Core users running on CC. There is no official migration
-path. This repository is intended to fill that gap — a fully working, documented, open-source
-deployment that the community can use, fork, and extend.
+Zenoss has a large installed base of Core users running on CC with no official migration path.
+The intent is not to replace anything officially released. This repository documents what was
+learned when Zenoss Core was used as a case study for migrating from a legacy container
+orchestration platform to a modern one. The community is welcome to use, fork, and build upon
+it, with the understanding that it is a learning exercise rather than a replacement or a
+supported distribution.
+
+---
+## Zenoss Core Version Selection
+
+### Why 6.3.2
+
+Zenoss Core 6.3.2 was the last version officially released to the public Docker Hub registry
+with a complete, pre-built image (`zenoss/core_6.3:6.3.2_1`). It includes a pre-initialized
+ZODB, all bundled ZenPacks, and the full service stack that ControlCenter was designed to
+orchestrate. It was a known, stable baseline — and the version with the most operational
+familiarity.
+
+### The 6.6.0 Attempt
+
+`zenoss/core_6.6:6.6.0_1` is the most recent Zenoss Core image publicly available on Docker
+Hub (published May 2021). An upgrade was attempted by replacing the image tag across all
+manifests. It failed immediately with a Python 2.7 C extension version mismatch:
+
+    ImportError: cannot import name _remove_dead_weakref
+
+The 6.6.0 image appears to have been built against a different Python 2.7 minor version or
+glibc than 6.3.2, making compiled C extensions incompatible at runtime. The upgrade was
+reverted. Resolving it would likely require rebuilding all C extensions against the 6.6.0
+environment — possible but not pursued further.
+
+### Why Newer Versions Cannot Be Built
+
+Zenoss Core 6.7, 6.8, and beyond exist but were never published as complete pre-built images
+to Docker Hub. Building them from source requires the Zenoss package repositories, which are 
+no longer publicly accessible. Without access to those repositories, the dependency installation
+steps in the Dockerfile fail.
+
+An attempt was made to build 6.8.0 and 6.9.0 using archived package snapshots. Partial success
+was achieved - base images were built - but the full service initialization, ZenPack installation,
+and first-run configuration that ControlCenter handled have not been fully replicated for those
+versions.
+
+6.3.2 therefore represents the practical ceiling for a learning study that focuses on Kubernetes.
 
 ---
 
@@ -53,13 +94,17 @@ for a stack that stored one type of data: time-series device metrics.
 
 VictoriaMetrics replaces all four with a single binary. It natively speaks the OpenTSDB
 telnet and HTTP ingest protocols, which is exactly what Zenoss's MetricConsumer sends. It
-also has a query API, a built-in UI at `/vmui`, and uses ~512 MB RAM at idle.
+also exposes a Prometheus-compatible query API on port 8428, a built-in UI at `/vmui`, and
+uses ~512 MB RAM at idle. This lays the foundation for external dashboarding tools —
+any Prometheus-compatible tool can query Zenoss metric telemetry directly from VictoriaMetrics
+without additional infrastructure.
 
-The tradeoff: VictoriaMetrics's HTTP query API is InfluxDB-compatible, not OpenTSDB-compatible.
-Zenoss's CentralQuery service makes OpenTSDB-format queries for performance graphs. This is
-handled by `opentsdb-proxy` — see the Known Workarounds section.
+The tradeoff: VictoriaMetrics's HTTP query API is InfluxDB-compatible, not
+OpenTSDB-compatible. Zenoss's CentralQuery service makes OpenTSDB-format queries for
+performance graphs. This is handled by `opentsdb-proxy` — see the Known Workarounds section.
 
-One ZooKeeper remains: it's used by Solr for collection coordination, not by the metrics stack.
+One ZooKeeper remains: it's used by Solr for collection coordination, not by the metrics
+stack.
 
 ### Collector Isolation
 
@@ -291,26 +336,6 @@ Performance graphs in the Zope UI may return empty or error for some metric type
 
 ## Known Gaps and Pending Work
 
-### Collector Daemons
-
-Only `zenping` is deployed as an example collector. A production deployment will also need:
-- `zenperfsnmp` — SNMP performance collection
-- `zenmodeler` — device model discovery
-- `zensyslog` — syslog receiver
-- `zentrap` — SNMP trap receiver
-- `zenpython` — Python-based collection framework (used by many ZenPacks)
-- `zenprocess` — process monitoring
-
-Each follows the pattern in `collector/zenping.yaml` and `CONTRIBUTING.md`.
-
-### Grafana
-
-The `02-data/grafana.yaml` manifest from the original plan was removed as superseded. A
-proper Grafana integration should:
-1. Deploy Grafana with a VictoriaMetrics datasource
-2. Pre-load Zenoss dashboards (device metrics, event rates, ZenHub worker health)
-3. Expose via zproxy or a separate NodePort
-
 ### Ingress
 
 The current external access is via `zproxy` NodePort 30980. A production deployment should
@@ -439,14 +464,18 @@ metrics (pong RTT, SNMP counters, etc.) are queryable immediately.
 
 ### The opentsdb-proxy Is Temporary
 
-The `opentsdb-proxy` shim exists because MetricConsumer's Java connection pool hardcodes
-`setTestOnBorrow=true` and validates connections by sending the raw OpenTSDB telnet
-`version\n` command, which VictoriaMetrics does not implement.
+The `opentsdb-proxy` shim exists for two reasons. On the **write path**, MetricConsumer's
+Java connection pool hardcodes `setTestOnBorrow=true` and validates connections by sending
+the raw OpenTSDB telnet `version\n` command, which VictoriaMetrics does not implement. On
+the **read path**, CentralQuery queries metrics using the OpenTSDB HTTP `/api/query`
+endpoint which VictoriaMetrics also does not implement; the proxy translates these queries
+to VictoriaMetrics PromQL and converts the responses back to OpenTSDB format.
 
-The proxy is a temporary bridge on the **write path only** (MetricConsumer → VictoriaMetrics).
-The long-term vision is to remove the OpenTSDB protocol dependency entirely by switching
-MetricConsumer to VictoriaMetrics's native Prometheus remote-write API (`POST /api/v1/write`
-on port 8428). That change removes the proxy, removes the protocol mismatch, and makes the
-write path and query path symmetric: both use the Prometheus/MetricsQL API.
+The long-term vision is to remove the OpenTSDB protocol dependency entirely. On the write
+path, switching MetricConsumer to VictoriaMetrics's native Prometheus remote-write API
+(`POST /api/v1/write` on port 8428) eliminates the `version\n` validation issue. On the
+read path, replacing CentralQuery's OpenTSDB client with a Prometheus-native equivalent
+eliminates the `/api/query` translation. Both changes make the write and query paths
+symmetric — using the Prometheus/MetricsQL API throughout — and remove the proxy entirely.
 
-Until that change is made, `opentsdb-proxy` must remain deployed.
+Until those changes are made, `opentsdb-proxy` must remain deployed.

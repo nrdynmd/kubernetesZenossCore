@@ -22,7 +22,7 @@ kubectl apply -f configmap.yaml
 kubectl apply -f infrastructure/
 # Wait ~2 minutes for infrastructure
 kubectl apply -f platform/
-# Wait ~5 minutes for platform (first boot runs catalog reindex)
+# Wait ~4 minutes for platform (first boot runs catalog reindex)
 kubectl apply -f collector/configmap-collector.yaml
 kubectl apply -f collector/
 ```
@@ -119,7 +119,7 @@ Every resource must carry:
 labels:
   app.kubernetes.io/name: <service-name>
   app.kubernetes.io/part-of: zenoss
-  tier: <infrastructure|resmgr|collector|frontend>
+  tier: <infrastructure|platform|collector>
 ```
 
 Do not use bare `app: <name>` labels. The `app.kubernetes.io/name` label is

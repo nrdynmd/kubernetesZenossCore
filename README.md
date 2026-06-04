@@ -4,6 +4,10 @@ A Kubernetes learning exercise: porting [Zenoss Core](https://sourceforge.net/pr
 6.3.2 from its native ControlCenter orchestrator to standard Kubernetes manifests — no Helm,
 no operators, no custom controllers.
 
+> **Note:** `zenoss/core_6.6:6.6.0_1` is the latest available image on Docker Hub but was
+> found to have a Python 2.7 C extension compatibility issue at runtime. This deployment
+> uses `zenoss/core_6.3:6.3.2_1`. See [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) for details.
+
 ---
 
 ## What This Is
@@ -14,11 +18,14 @@ a specific old version of Docker to run. This repository is a complete translati
 service manifest into standard Kubernetes resources: StatefulSets, Deployments, ConfigMaps,
 Secrets, Services, initContainers, readiness probes — the full set of primitives.
 
-**The goal was to understand how a real-world, multi-service application maps to Kubernetes** —
-not to produce a supported distribution or a drop-in replacement for CC. Zenoss Core is a
-good subject because it has genuine complexity: 25+ services, multiple data pipelines,
-stateful and stateless workloads, startup ordering dependencies, and a legacy architecture
-that predates container-native patterns.
+**The goal was to understand how a real-world. legacy , multi-service application maps to Kubernetes** -
+not to produce a supported distribution or a drop-in replacement for ControlCenter. Zenoss Core
+was a natural subject: with over a decade of experience running and operating it, migrating
+something familiar into unfamiliar territory made for a tangible, meaningful study. The
+application has genuine complexity - 25+ interdependent services, multiple data pipelines, a mix
+of stateful and stateless workloads, strict startup ordering dependencies, and a legacy
+architecture that predates container-native patterns. That complexity is what makes it
+interesting.
 
 **What works:** core monitoring functionality is operational. Device discovery, event
 processing, performance metric collection and graphing, and collector daemons all function.
@@ -27,9 +34,10 @@ The full metric pipeline (collector → Redis → MetricShipper → MetricConsum
 are confirmed clean on fresh installs.
 
 **What has gaps:** ZenPack installation requires a custom image build (not supported in
-running pods), the ControlCenter UI Advanced tab is unavailable, there is no TLS, job logs
-are not shared between pods, and default credentials are well-known defaults. See
-[KNOWN-GAPS.md](KNOWN-GAPS.md) for the full list with workarounds and long-term fix paths.
+running pods), the ControlCenter UI Advanced tab does not show services but displays top-level
+graphs, there is no TLS, job logs are not shared between pods, and default credentials are
+well-known defaults. See [KNOWN-GAPS.md](KNOWN-GAPS.md) for the full list with workarounds and
+long-term fix paths.
 
 **What was learned:** startup ordering in Kubernetes is a first-class problem, silent data
 pipeline failures are the hardest bugs, and replacing four HBase/OpenTSDB services with a
@@ -41,7 +49,7 @@ The migration replaces the HBase + OpenTSDB metrics storage stack with
 that speaks the OpenTSDB protocol natively. All other services use the original
 `zenoss/core_6.3:6.3.2_1` Docker image. VictoriaMetrics also exposes a Prometheus-compatible
 API on port 8428, making it straightforward to connect Grafana or any other Prometheus-compatible
-dashboarding tool alongside the native Zenoss UI.
+**dashboarding tool** alongside the native Zenoss UI.
 
 ---
 
@@ -56,7 +64,7 @@ dashboarding tool alongside the native Zenoss UI.
 | Namespace | `zenoss` | — |
 
 Observed steady-state usage across all 33 pods: ~4.7 GiB RAM, ~526m CPU. The 8 GB / 4-core
-minimum accounts for k3s system overhead and first-boot burst (zenbuild, catalog-reindex)
+minimum accounts for k3s system overhead and first-boot burst (db-bootstrap, catalog-reindex)
 which can briefly peak significantly higher than steady-state.
 
 > **Single-device test environment only.** The 8 GB / 4-core figure reflects a deployment
@@ -93,7 +101,7 @@ collector/         # Metric collection agents (one set per collector host)
 
 | Service | Image | Role |
 |---|---|---|
-| MariaDB | mariadb:10.6 | ZODB (object store) + ZEP (events) databases |
+| MariaDB | zenoss/core_6.3:6.3.2_1 | ZODB (object store) + ZEP (events) databases |
 | Redis | zenoss/core_6.3:6.3.2_1 | Platform daemon metric buffer |
 | RabbitMQ | rabbitmq:3-management | Event message bus |
 | Memcached | memcached:1.6-alpine | ZODB object cache |
@@ -172,7 +180,7 @@ kubectl get pods -n zenoss -l tier=infrastructure --watch
 
 ```bash
 kubectl apply -f platform/
-# Wait for all pods — first boot takes ~5 minutes
+# Wait for all pods — first boot takes ~4 minutes
 # zope runs catalog-reindex automatically (~80 seconds)
 kubectl get pods -n zenoss --watch
 ```
@@ -260,7 +268,7 @@ zenoss-k8s/
 | Launch: manual | `replicas: 0` |
 | controlplane_consumer :8444 | Omitted (CC-specific, no K8s equivalent) |
 
-**VictoriaMetrics replaces HBase + OpenTSDB** — The original Tier 02 plan used
+**VictoriaMetrics replaces HBase + OpenTSDB** — The original architecture used
 ZooKeeper + HMaster + RegionServer + OpenTSDB. This 4-service stack exists solely
 to store time-series metrics. VictoriaMetrics replaces all four with a single binary
 that speaks the OpenTSDB protocol natively.
@@ -280,10 +288,13 @@ is recommended for k3s). Affected StatefulSets: `mariadb`, `redis`, `rabbitmq`,
 `zookeeper`, `solr`, `victoriametrics`, `collectorredis`, `zenhub`,
 `zeneventserver`, `zenjobs`, and the `zope-var` PVC.
 
-**opentsdb-proxy shim** — MetricConsumer's connection pool sends a raw OpenTSDB telnet
-`version\n` command to validate connections. VictoriaMetrics does not implement this
-command. The proxy intercepts `version\n` and returns a stub response; all other traffic
-passes through. See `infrastructure/opentsdb-proxy.yaml`.
+**opentsdb-proxy shim** — serves two purposes. On the **write path**, MetricConsumer's
+connection pool sends a raw OpenTSDB telnet `version\n` command to validate connections;
+VictoriaMetrics does not implement this command, so the proxy intercepts it and returns a
+stub response while passing all other traffic through. On the **read path**, CentralQuery
+queries metrics using the OpenTSDB HTTP `/api/query` endpoint which VictoriaMetrics also
+does not implement; the proxy translates these queries to VictoriaMetrics PromQL and
+converts the responses back to OpenTSDB format. See `infrastructure/opentsdb-proxy.yaml`.
 
 **Solr catalog auto-reindex** — When the Solr `zenoss_model` collection is recreated
 (e.g., after a stale shard IP fix), the Zenoss model catalog is empty. The

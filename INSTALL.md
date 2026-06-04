@@ -60,8 +60,8 @@ credentials are required. k3s pulls images automatically when manifests are appl
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/nrdynmd/self-directed-ai-learning.git
-cd self-directed-ai-learning/zenoss-k8s
+git clone https://github.com/nrdynmd/kubernetesZenossCore.git
+cd kubernetesZenossCore
 ```
 
 ### 2. Create the Namespace
@@ -93,6 +93,12 @@ Key fields to change for production:
 > All credential values in `configmap.yaml` must match the corresponding `secrets.yaml`
 > values. If you change a password in `secrets.yaml`, update the matching entry in
 > `configmap.yaml` as well, then reapply both.
+>
+> **Note**: Zenoss Core 6.3.2 reads credentials directly from global.conf, a plaintext
+> configuration file. The passwords in configmap.yaml are therefore stored in plain text.
+> This matches the original ControlCenter deployment model where global.conf was also
+> plaintext. For production deployments, restrict access to the ConfigMap via Kubernetes
+> RBAC. See [KNOWN-GAPS.md](KNOWN-GAPS.md) for the long-term fix.
 
 ### 4. Apply ConfigMap
 
@@ -288,13 +294,6 @@ kubectl get nodes -o wide
 curl -s -o /dev/null -w "%{http_code}" http://<node-ip>:30980/zport/dmd
 # Expected: 302 (redirect to login page)
 ```
-
-Browse to `http://<node-ip>:30980` in a browser. You will be redirected to the login page.
-
-**Default credentials: `admin` / `zenoss`**
-
-> **CHANGE THESE IMMEDIATELY in any network-exposed deployment.** The default credentials
-> are the well-known Zenoss Core 6.3.2 defaults and are publicly documented.
 
 ### Setup Wizard (Fresh Install)
 

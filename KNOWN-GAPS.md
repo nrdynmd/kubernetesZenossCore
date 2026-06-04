@@ -182,22 +182,31 @@ main container:
 
 ### opentsdb-proxy Is a Temporary Shim
 
-**What:** `infrastructure/opentsdb-proxy.yaml` is a Python TCP proxy that sits between
-MetricConsumer and VictoriaMetrics. It exists solely to intercept the OpenTSDB telnet
-`version\n` command that MetricConsumer sends to validate connections — VictoriaMetrics
-doesn't implement this command and returns an error, causing MetricConsumer's connection
-pool to mark every connection invalid.
+**What:** `infrastructure/opentsdb-proxy.yaml` serves two purposes. On the **write path**,
+MetricConsumer's `OpenTsdbClientPool` validates connections by sending an OpenTSDB telnet
+`version\n` command; VictoriaMetrics does not implement this command and returns an error,
+causing the pool to mark every connection invalid — the proxy intercepts `version\n` and
+returns a well-formed stub response. On the **read path**, CentralQuery queries device
+metrics via the OpenTSDB HTTP `/api/query` endpoint; VictoriaMetrics does not implement
+this endpoint on any port — the proxy translates these requests to VictoriaMetrics PromQL
+and converts responses back to OpenTSDB format so the Zenoss UI graphs work.
 
-**Risk:** An additional network hop for all metrics ingestion. Extra pod to maintain.
-Python asyncio TCP proxy is simple but adds a failure mode.
+**Risk:** An additional network hop for all metrics ingestion and all graph queries. Extra
+pod to maintain. Python asyncio proxy is simple but adds a failure mode on both pipelines.
 
-**Long-term fix options (in order of preference):**
-1. Switch the metric pipeline to VictoriaMetrics native Prometheus remote-write API
-   (`POST /api/v1/write` on port 8428). Removes the OpenTSDB protocol dependency entirely.
-2. File an upstream issue with VictoriaMetrics to implement the `version` telnet stub.
-   The response content is irrelevant — MetricConsumer only checks that a response arrives.
-3. Patch MetricConsumer's `OpenTsdbClientPool` to disable `setTestOnBorrow`. Requires
+**Long-term fix options:**
+
+Write-path options (fix the `version\n` issue):
+1. File an upstream issue with VictoriaMetrics to implement the `version` telnet stub. The
+   response content is irrelevant — MetricConsumer only checks that a response arrives.
+2. Patch MetricConsumer's `OpenTsdbClientPool` to disable `setTestOnBorrow`. Requires
    Java source changes to the metric-consumer-app project.
+
+Read-path options (fix the CentralQuery `/api/query` issue):
+1. Patch CentralQuery to query VictoriaMetrics via PromQL or the Prometheus remote-read
+   API instead of OpenTSDB HTTP. Requires Java source changes to the centralquery project.
+
+Removing the proxy entirely requires addressing both paths independently.
 
 See [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md) for full diagnosis history.
 

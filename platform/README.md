@@ -25,7 +25,7 @@ Depends entirely on the infrastructure tier being Running.
 kubectl apply -f platform/
 ```
 
-First boot takes ~5 minutes. The `zope` pod runs `catalog-reindex` automatically
+First boot takes ~4 minutes. The `zope` pod runs `catalog-reindex` automatically
 on first boot (adds ~80 seconds). Watch progress:
 
 ```bash
@@ -81,7 +81,7 @@ curl -sf http://<node-ip>:30980/static/performance/query/visualization.js | head
 
 ## Solr Catalog (model catalog)
 
-The `zope` pod runs three initContainers before starting:
+The `zope` pod runs four initContainers before starting:
 1. `fix-permissions` — sets PVC ownership for the zenoss user
 2. `wait-for-mariadb` — waits for MariaDB to accept connections
 3. `ensure-solr-collection` — creates `zenoss_model` collection if it doesn't exist

@@ -11,6 +11,15 @@ or remote (separate host connecting to the central platform via network).
 | collectorredis | collectorredis.yaml | StatefulSet | Per-collector metric buffer (Redis) |
 | MetricShipper | metricshipper.yaml | Deployment | Drains collectorredis → MetricConsumer |
 | zenping | zenping.yaml | Deployment | ICMP ping collector |
+| zencommand | zencommand.yaml | Deployment | Command-based check executor |
+| zenmodeler | zenmodeler.yaml | Deployment | Device model collection (SNMP, WMI) |
+| zenperfsnmp | zenperfsnmp.yaml | Deployment | SNMP performance metric collector |
+| zenprocess | zenprocess.yaml | Deployment | Process monitoring collector |
+| zenpython | zenpython.yaml | Deployment | Python-based monitoring (PythonCollector) |
+| zenstatus | zenstatus.yaml | Deployment | TCP/IP status checker |
+| zensyslog | zensyslog.yaml | Deployment | Syslog receiver (UDP 514) |
+| zentrap | zentrap.yaml | Deployment | SNMP trap receiver (UDP 162) |
+| zminion | zminion.yaml | Deployment | Celery worker for distributed jobs |
 
 ## Collector Design
 
@@ -100,8 +109,7 @@ kubectl exec -n zenoss statefulset/collectorredis -- \
 # → Should be non-zero while collectors are active, draining to near-zero
 
 # Confirm MetricShipper is consuming
-kubectl exec -n zenoss -l app.kubernetes.io/name=metricshipper-collector -- \
-  cat /opt/zenoss/log/metricshipper.log | tail -5
+kubectl logs -n zenoss -l app.kubernetes.io/name=metricshipper-collector --tail=5
 
 # Confirm VictoriaMetrics is receiving
 kubectl exec -n zenoss statefulset/victoriametrics -- \
