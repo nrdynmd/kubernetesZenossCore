@@ -37,12 +37,27 @@ kubectl apply -f platform/
     │   polls mysqladmin ping every 5s until MariaDB accepts connections
     │   → exits when MariaDB is up (databases created, but object_state not yet populated)
     │
+    ├─ ensure-solr-collection
+    │   MUST run BEFORE zodb-init: zenbuild --xml calls XmlDataLoader.loadDatabase()
+    │   which indexes device classes into the Solr catalog during initialization.
+    │   If zenoss_model does not exist when zenbuild runs, XmlDataLoader fails before
+    │   transaction.commit() — leaving ZODB with only the DmdBuilder skeleton (~2,336
+    │   objects) and no device class hierarchy. zodb-init then restarts, finds 2,336
+    │   objects, skips zenbuild, and the device classes are never loaded. Result:
+    │   AttributeError: devtypes, missing dmd.Devices.Discovered, and wizard errors.
+    │   Phase 1: polls Solr Collections API until HTTP 200
+    │   Phase 2: polls zenoss_model ping until "status":"OK" (SolrCloud shard leader elected)
+    │   Creates zenoss_model collection if absent (idempotent)
+    │   Duration: 30–60 sec (mostly SolrCloud election wait on restart)
+    │
     ├─ zodb-init           checks object_state row count via headless DNS
     │   SELECT COUNT(*) FROM object_state → returns 0 on fresh install
     │   → runs zenbuild --xml:
     │       sed rewrites global.conf to use headless hostname (avoids ClusterIP deadlock)
     │       zenbuild connects to MariaDB via headless DNS
-    │       zenbuild creates Application root, ZentinelPortal, zport hierarchy
+    │       DmdBuilder.build(): creates Application root, ZentinelPortal, zport hierarchy
+    │       XmlDataLoader.loadDatabase(): loads device classes, event classes, manufacturers
+    │           from XML files; indexes into Solr zenoss_model (collection now exists)
     │       Creates ~45,700 ZODB objects in MariaDB (zodb database)
     │       Duration: 5–10 minutes
     │   → on zenbuild exit 0: mariadb readiness probe now passes
@@ -57,12 +72,6 @@ kubectl apply -f platform/
     │   → restart: admin already present, transaction.abort(), exits immediately
     │   WHY root acl_users: pasmonkey.py routes admin auth to getPhysicalRoot().acl_users,
     │   not zport.acl_users — admin must exist at the root PAS level for login to work
-    │
-    ├─ ensure-solr-collection
-    │   Phase 1: polls Solr Collections API until HTTP 200
-    │   Phase 2: polls zenoss_model SELECT until "status":0 (SolrCloud shard leader election)
-    │   Creates zenoss_model collection if absent (idempotent)
-    │   Duration: 30–60 sec (mostly SolrCloud election wait on restart)
     │
     └─ catalog-reindex
         Queries Solr for numFound
@@ -161,8 +170,8 @@ can't become Ready until zope's zodb-init runs zenbuild.
 
 ```bash
 kubectl get pod -n zenoss -l app.kubernetes.io/name=zope
-# STATUS column shows: Init:0/5, Init:1/5, Init:2/5, etc.
-# Numbers map to: fix-permissions, wait-for-mariadb, zodb-init, ensure-solr-collection, catalog-reindex
+# STATUS column shows: Init:0/6, Init:1/6, Init:2/6, etc.
+# Numbers map to: fix-permissions, wait-for-mariadb, ensure-solr-collection, zodb-init, create-admin-user, catalog-reindex
 ```
 
 **Step 2: Check the specific initContainer**
