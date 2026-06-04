@@ -298,7 +298,7 @@ Complete list of every deployed service, its manifest, and workload type.
 
 | Service | Manifest | Type | Image | Ports |
 |---|---|---|---|---|
-| MariaDB | mariadb.yaml | StatefulSet | mariadb:10.6 | 3306 |
+| MariaDB | mariadb.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 3306 |
 | Redis | redis.yaml | StatefulSet | zenoss/core_6.3:6.3.2_1 | 6379 |
 | RabbitMQ | rabbitmq.yaml | StatefulSet | rabbitmq:3-management | 5672, 15672 |
 | Memcached | memcached.yaml | Deployment | memcached:1.6-alpine | 11211 |

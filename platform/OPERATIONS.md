@@ -13,10 +13,13 @@ the mariadb readiness gating mechanism, expected log output, and how to diagnose
 ```
 kubectl apply -f infrastructure/
   mariadb-0 starts
-    └─ docker-entrypoint.sh: creates zodb, zodb_session, zenoss_zep databases
-    └─ mounts init-zenoss-dbs.sql from ConfigMap: alters charsets, grants zenoss user
-    └─ readiness probe: FAILS until object_state table has rows
-       (probe: mysqladmin ping AND SELECT 1 FROM object_state LIMIT 1)
+    └─ db-bootstrap initContainer: copies /var/lib/mysql from image to PVC on first start
+    │   zenoss/core_6.3:6.3.2_1 ships pre-built databases: zodb (full ZODB hierarchy,
+    │   13 ZenPacks registered, admin user, device class tree), zenoss_zep, zodb_session.
+    │   First start: cp -a /var/lib/mysql/. /var/lib/mysql-pvc/ (~15 sec)
+    │   Restart: detects /var/lib/mysql-pvc/mysql exists, skips.
+    └─ readiness probe: mysqladmin ping only — passes as soon as mysqld starts (~30 sec)
+       No object_state gate — ZODB is pre-built, always populated.
 
   redis-0, rabbitmq-0, memcached, zookeeper-0, solr-0, victoriametrics-0 start in parallel
     └─ solr-0: creates zenoss_model collection only after zope's ensure-solr-collection runs
@@ -26,98 +29,50 @@ kubectl apply -f platform/
   │
   Each non-zope pod (zeneventserver, zeneventd, zenhub, zenhubworker, etc.):
     └─ wait-for-mariadb initContainer: nc -z mariadb.zenoss.svc.cluster.local 3306
-       → ClusterIP has NO ENDPOINTS (mariadb NotReady) → blocks here for 5-10 min
+       → mariadb becomes Ready within ~30 sec (ping-only probe, ZODB pre-built)
+       → all platform pods unblock quickly; no 5-10 min wait for zenbuild
   │
   zope runs its initContainers in sequence:
     ├─ fix-permissions     runs busybox:1.36, chowns /opt/zenoss/var to uid 1337:1337
     │   (runs as root — only initContainer that requires root)
     │
     ├─ wait-for-mariadb    polls headless DNS (mariadb-0.mariadb-headless.zenoss)
-    │   NOT the ClusterIP — intentionally bypasses the readiness gate to avoid deadlock
     │   polls mysqladmin ping every 5s until MariaDB accepts connections
-    │   → exits when MariaDB is up (databases created, but object_state not yet populated)
+    │   → exits within first minute (mariadb ping-ready shortly after db-bootstrap)
     │
     ├─ ensure-solr-collection
-    │   MUST run BEFORE zodb-init: zenbuild --xml calls XmlDataLoader.loadDatabase()
-    │   which indexes device classes into the Solr catalog during initialization.
-    │   If zenoss_model does not exist when zenbuild runs, XmlDataLoader fails before
-    │   transaction.commit() — leaving ZODB with only the DmdBuilder skeleton (~2,336
-    │   objects) and no device class hierarchy. zodb-init then restarts, finds 2,336
-    │   objects, skips zenbuild, and the device classes are never loaded. Result:
-    │   AttributeError: devtypes, missing dmd.Devices.Discovered, and wizard errors.
     │   Phase 1: polls Solr Collections API until HTTP 200
     │   Phase 2: polls zenoss_model ping until "status":"OK" (SolrCloud shard leader elected)
     │   Creates zenoss_model collection if absent (idempotent)
-    │   Duration: 30–60 sec (mostly SolrCloud election wait on restart)
-    │
-    ├─ zodb-init           checks object_state row count via headless DNS
-    │   SELECT COUNT(*) FROM object_state → returns 0 on fresh install
-    │   → runs zenbuild --xml:
-    │       sed rewrites global.conf to use headless hostname (avoids ClusterIP deadlock)
-    │       zenbuild connects to MariaDB via headless DNS
-    │       DmdBuilder.build(): creates Application root, ZentinelPortal, zport hierarchy
-    │       XmlDataLoader.loadDatabase(): loads device classes, event classes, manufacturers
-    │           from XML files; indexes into Solr zenoss_model (collection now exists)
-    │       Creates ~45,700 ZODB objects in MariaDB (zodb database)
-    │       Duration: 5–10 minutes
-    │   → on zenbuild exit 0: mariadb readiness probe now passes
-    │       object_state has rows → mariadb Ready → ClusterIP has endpoints
-    │       ALL platform pods blocked on wait-for-mariadb unblock simultaneously
-    │
-    ├─ create-admin-user  opens ZODB via Zope2.configure()/Zope2.app()
-    │   checks app.acl_users.userManager.listUserIds() for 'admin'
-    │   → fresh install: calls doAddUser('admin', $ZENOSS_ADMIN_PASSWORD) on root PAS
-    │       assigns Manager + ZenManager roles via root roleManager
-    │       commits and exits (~30 sec)
-    │   → restart: admin already present, transaction.abort(), exits immediately
-    │   WHY root acl_users: pasmonkey.py routes admin auth to getPhysicalRoot().acl_users,
-    │   not zport.acl_users — admin must exist at the root PAS level for login to work
+    │   Duration: 30–60 sec (mostly SolrCloud election wait)
     │
     └─ catalog-reindex
         Queries Solr for numFound
         numFound > 0:         skip, exit 0 (normal restart path)
         numFound == 0, .configured absent: fresh install path
             runs: zencatalog run --createcatalog --forceindex --workers 2
-            Duration: ~80 sec, indexes ~6,860 objects
-            writes /opt/zenoss/var/.configured marker (done implicitly by zope on first start)
+            Duration: ~80 sec, indexes ~6,838 objects
         numFound == 0, .configured present: data loss → exit 1, Zope blocked
             operator must run zencatalog manually, then restart zope
 
   zope main container starts (runzope)
     └─ ZenHub workers connect (zenhubworker-0, zenhubworker-1 report for work)
-    └─ All dependent daemons finish their wait-for-mariadb and start in parallel
+    └─ All dependent daemons finish their wait-for-mariadb and start
 ```
 
 ### Expected Log Patterns
 
-**mariadb — readiness probe failing (expected during zenbuild):**
+**mariadb — db-bootstrap on first start:**
 ```
-# kubectl describe pod -n zenoss mariadb-0
-Readiness probe failed: ... Table 'zodb.object_state' doesn't exist
-# or after table exists but empty:
-Readiness probe failed: exit code 1
-```
-This is expected and will self-resolve when zenbuild finishes.
-
-**zope — zodb-init running zenbuild:**
-```
-# kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c zodb-init
-Checking ZODB initialization state...
-ZODB uninitialized — running zenbuild --xml...
-# ... zenbuild output (several minutes) ...
-zenbuild complete — ZODB initialized.
+# kubectl logs -n zenoss mariadb-0 -c db-bootstrap
+PVC is empty — bootstrapping from image data...
+Bootstrap complete.
 ```
 
-**zope — create-admin-user on fresh install:**
+**mariadb — db-bootstrap on restart (already initialized):**
 ```
-# kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c create-admin-user
-Admin user created successfully in root acl_users.
-```
-
-**zope — create-admin-user on restart (admin already exists):**
-```
-# kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c create-admin-user
-Admin user already exists in root acl_users, skipping.
+# kubectl logs -n zenoss mariadb-0 -c db-bootstrap
+PVC already initialized — skipping bootstrap.
 ```
 
 **zope — catalog-reindex on fresh install:**
@@ -126,43 +81,32 @@ Admin user already exists in root acl_users, skipping.
 Solr catalog numFound: 0
 Fresh install (.configured not found) — empty catalog expected, running reindex.
 # ... zencatalog output (~80 sec) ...
-Reindex complete. 6860 documents indexed.
+Reindex complete. 6838 documents indexed.
 ```
 
-**Other platform pods — unblocking after mariadb Ready:**
+**Other platform pods — wait-for-mariadb:**
 ```
 # kubectl logs -n zenoss zenhub-0 -c wait-for-mariadb
-Waiting for MariaDB to be ready...
-# ... repeating every 5 sec for 5-10 min ...
-MariaDB is ready.
+Waiting for MariaDB (zodb)...
+MariaDB ready.
 ```
+With the ping-only readiness probe, this wait is typically under 60 seconds.
 
-### How mariadb Readiness Gating Works
+### How mariadb Readiness Works
 
-The MariaDB readiness probe runs two checks:
+The MariaDB readiness probe is a simple `mysqladmin ping`:
 
 ```bash
-# Check 1: MariaDB accepts connections
-mysql --protocol TCP -u root -h 127.0.0.1 -P 3306 -e 'select 1'
-
-# Check 2: ZODB has been initialized
-mysql --protocol TCP -u zenoss -pzenoss -h 127.0.0.1 -P 3306 zodb \
-  -e "SELECT 1 FROM object_state LIMIT 1;"
+mysqladmin ping -h 127.0.0.1 --silent
 ```
 
-Both must succeed for the pod to be Ready. Until Check 2 passes, the `mariadb` ClusterIP
-Service has no endpoints — any pod that does `nc -z mariadb.zenoss... 3306` via the ClusterIP
-gets connection refused and retries.
+ZODB is pre-built in the `zenoss/core_6.3:6.3.2_1` image and copied to the PVC by
+`db-bootstrap` before `mysqld_safe` starts. The probe passes as soon as MariaDB
+accepts connections — typically within 30 seconds of pod start. There is no
+`object_state` gate; the data is always present.
 
-This gate means **all platform services automatically wait for ZODB initialization** without
-needing explicit `wait-for-zope` initContainers. The dependency is enforced by the storage
-layer, not by application-level coordination.
-
-Zope's `wait-for-mariadb` initContainer bypasses this gate intentionally by using the
-**headless** DNS name (`mariadb-0.mariadb-headless.zenoss.svc.cluster.local`), which
-resolves to the pod IP directly regardless of readiness. This breaks the potential deadlock:
-if zope also waited on the ClusterIP, it would block on mariadb's readiness gate, but mariadb
-can't become Ready until zope's zodb-init runs zenbuild.
+Platform pods waiting on `mariadb` ClusterIP unblock within the first minute,
+compared to 5–10 minutes in the old `zenbuild` design.
 
 ### Diagnosing a Stall
 
@@ -170,8 +114,8 @@ can't become Ready until zope's zodb-init runs zenbuild.
 
 ```bash
 kubectl get pod -n zenoss -l app.kubernetes.io/name=zope
-# STATUS column shows: Init:0/6, Init:1/6, Init:2/6, etc.
-# Numbers map to: fix-permissions, wait-for-mariadb, ensure-solr-collection, zodb-init, create-admin-user, catalog-reindex
+# STATUS column shows: Init:0/4, Init:1/4, Init:2/4, etc.
+# Numbers map to: fix-permissions, wait-for-mariadb, ensure-solr-collection, catalog-reindex
 ```
 
 **Step 2: Check the specific initContainer**
@@ -185,11 +129,11 @@ kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c <name> --follow
 
 | Stuck At | Likely Cause | Diagnosis |
 |---|---|---|
-| `wait-for-mariadb` (zope) | MariaDB pod not started or CrashLoop | `kubectl get pods -n zenoss -l app.kubernetes.io/name=mariadb` |
-| `zodb-init` hanging | MariaDB up but zenbuild crash | Stream zodb-init logs; check for Python errors after zenbuild output |
-| `ensure-solr-collection` Phase 2 | Solr SolrCloud shard election stuck | `kubectl exec -n zenoss statefulset/solr -- curl -sf 'http://localhost:8983/solr/zenoss_model/admin/ping'` |
+| `wait-for-mariadb` (zope) | MariaDB pod not started, db-bootstrap failed, or CrashLoop | `kubectl get pods -n zenoss -l app.kubernetes.io/name=mariadb`; `kubectl logs -n zenoss mariadb-0 -c db-bootstrap` |
+| `ensure-solr-collection` Phase 1 | Solr pod not Running | `kubectl get pods -n zenoss -l app.kubernetes.io/name=solr` |
+| `ensure-solr-collection` Phase 2 | SolrCloud shard election stuck | `kubectl exec -n zenoss statefulset/solr -- curl -sf 'http://localhost:8983/solr/zenoss_model/admin/ping'` |
 | `catalog-reindex` exit 1 | Existing deployment, empty catalog | See Solr Catalog Recovery section below |
-| Other pods stuck on `wait-for-mariadb` | zenbuild not finished yet | Normal — wait for zodb-init to complete |
+| Other pods stuck on `wait-for-mariadb` | mariadb not yet Ready | `kubectl describe pod -n zenoss mariadb-0` — check readiness probe; should pass quickly |
 
 **Step 4: Check events for resource pressure**
 

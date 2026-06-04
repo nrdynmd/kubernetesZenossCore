@@ -87,15 +87,36 @@ Zope is a Deployment even though it uses a PVC (`zope-var`). Zope doesn't need s
 network identity (it's accessed via zproxy) and only runs one replica. The PVC is bound by
 claim name, not by StatefulSet ordinal, which is correct here.
 
-### MariaDB 10.6 Instead of Bundled 5.5
+### MariaDB: Bundled 5.5 (db-bootstrap) vs Official 10.6
 
-The `zenoss/core_6.3:6.3.2_1` image contains an embedded MariaDB 5.5. CC ran this embedded
-instance. MariaDB 5.5 is from 2013, has no active security maintenance, and uses a connection
-model that conflicts with modern connection pool behavior.
+The `zenoss/core_6.3:6.3.2_1` image contains an embedded MariaDB 5.5 with pre-built
+databases: ZODB object hierarchy, ZEP schema, 13 registered ZenPacks, and the admin user —
+all baked in at image build time.
 
-Zenoss 6.x itself supports MariaDB 10.x — the application code is not tied to 5.5. Using
-the official `mariadb:10.6` image gives an actively maintained database, better performance,
-and a clear upgrade path. The database initialization (`zenoss-init`) runs correctly against 10.6.
+**The attempt:** We initially switched to the official `mariadb:10.6` image for the security
+and maintenance benefits. A fresh-init approach was used: `docker-entrypoint.sh` with
+`MARIADB_DATABASE/USER/PASSWORD` env vars created the schema on first start, and a
+`zodb-init` initContainer ran `zenbuild --xml` to bootstrap the ZODB hierarchy. This took
+5–10 minutes per fresh deploy and introduced a significant complexity spike:
+- `zenbuild --xml` calls `XmlDataLoader.loadDatabase()` which requires Solr to exist —
+  requiring careful initContainer ordering (`ensure-solr-collection` before `zodb-init`)
+- `zenbuild --xml` used the headless DNS hostname to avoid a deadlock with the MariaDB
+  readiness probe (which gated on `object_state` having rows)
+- A `create-admin-user` initContainer was needed to inject the admin user post-zenbuild
+- ZenPacks were registered on the filesystem but not in ZODB (0 packs in `ZenPackManager`)
+
+**The revert:** The bundled 5.5 image approach (db-bootstrap) is cleaner:
+- `db-bootstrap` copies `/var/lib/mysql` from the image to the PVC on first start (~15 sec)
+- ZODB, ZenPacks, and admin user are all pre-built — zero initialization work at deploy time
+- 13 ZenPacks are registered in ZODB immediately on first boot
+- Total first-boot time drops from 15–20 minutes to ~4 minutes
+- Eliminates `zodb-init`, `create-admin-user`, and the complex ordering constraints
+
+**The tradeoff accepted:** MariaDB 5.5 is EOL. For this deployment (single-node, internal,
+dev/test oriented), the simplicity win outweighs the security concern. A production
+deployment should migrate to a supported version. The data model is portable: a `mysqldump`
+from the running instance can be restored into `mariadb:10.11` after the Zenoss schema is
+adjusted for any incompatibilities.
 
 ---
 
@@ -152,18 +173,34 @@ catalog means zero visible devices even when ZODB has data — see Known Gotchas
 
 ## Service-by-Service Challenges
 
-### MariaDB: Version Incompatibility with Connection Pools
+### MariaDB: zenbuild Ordering, ZODB Pre-built Data, and the db-bootstrap Decision
 
-**Problem:** The original plan used the embedded MariaDB 5.5 from `zenoss/core_6.3:6.3.2_1`.
-When extracted and run as a standalone container, the JDBC connection pool configuration
-Zenoss uses (`testOnBorrow`, `validationQuery`) behaved differently against 5.5 than against
-10.x. Under load, connections would stall.
+**Attempt:** Used the official `mariadb:10.6` image with `docker-entrypoint.sh` fresh
+initialization. A `zodb-init` initContainer ran `zenbuild --xml` to build the ZODB hierarchy
+on first boot.
 
-**Resolution:** Switched to the official `mariadb:10.6` image. The Zenoss schema initializer
-(`zenoss-init`) runs cleanly against 10.6. Connection pool behavior is stable.
+**Problem discovered during testing:** `zenbuild --xml` calls `XmlDataLoader.loadDatabase()`,
+which indexes device classes into the Solr `zenoss_model` collection during initialization.
+If the collection didn't exist when `zenbuild` ran, `XmlDataLoader` failed before
+`transaction.commit()`, leaving ZODB with only ~2,336 objects (DmdBuilder skeleton) and
+no device class hierarchy. `zodb-init` would then restart, find the 2,336 objects, skip
+zenbuild entirely, and the device tree was never loaded. Symptoms: `AttributeError: devtypes`,
+missing `dmd.Devices.Discovered`, and wizard errors on first login.
 
-**Long-term:** `mariadb:10.6` is in LTS but will eventually EOL. The natural next step is
-`mariadb:10.11` (current LTS as of 2025). The schema is portable.
+**Workaround applied:** Moved `ensure-solr-collection` to run before `zodb-init`. This fixed
+the ordering but added complexity: deadlock avoidance (headless DNS), a `create-admin-user`
+initContainer, and a 5–10 minute first-boot window.
+
+**Root cause insight:** The fundamental problem was that `zenbuild --xml` is a complex,
+stateful operation that was never designed to be idempotent or run in a container initContainer
+context. And ZenPacks were on the filesystem but not registered in ZODB — the image's
+pre-built ZODB state (including all 13 ZenPacks) was being discarded in favor of a fresh init.
+
+**Resolution (db-bootstrap):** Reverted to the bundled MariaDB 5.5 image using a `db-bootstrap`
+initContainer that copies `/var/lib/mysql` from the image to the PVC on first start. The
+pre-built ZODB state (full hierarchy, 13 ZenPacks, admin user) is preserved. First-boot
+time dropped from 15–20 minutes to ~4 minutes. All zenbuild/zodb-init/create-admin-user
+initContainers were removed.
 
 ### Solr: Stale Shard IP Race Condition
 
