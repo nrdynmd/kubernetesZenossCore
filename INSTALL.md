@@ -202,15 +202,17 @@ mariadb starts
   └─ readiness probe: NOT Ready (object_state table empty)
 
 zope initContainers run in order:
-  ├─ fix-permissions   — chowns /opt/zenoss/var to uid 1337
-  ├─ wait-for-mariadb  — polls mariadb headless DNS until pingable
-  ├─ zodb-init         — detects empty object_state, runs zenbuild --xml (5–10 min)
+  ├─ fix-permissions      — chowns /opt/zenoss/var to uid 1337
+  ├─ wait-for-mariadb     — polls mariadb headless DNS until pingable
+  ├─ zodb-init            — detects empty object_state, runs zenbuild --xml (5–10 min)
   │    └─ zenbuild creates Application root, zport hierarchy, ~45,700 ZODB objects
   │    └─ mariadb readiness probe now passes → mariadb transitions to Ready
   │    └─ all services waiting on mariadb ClusterIP unblock simultaneously
+  ├─ create-admin-user    — opens ZODB, creates admin user in PAS if absent (~30 sec)
+  │    └─ bypasses the CC post-startup zenoss_init_post script that does not run here
   ├─ ensure-solr-collection — creates zenoss_model Solr collection if absent
   │    └─ Phase 2: waits for SolrCloud shard leader election before proceeding
-  └─ catalog-reindex   — detects empty Solr catalog, runs zencatalog (~80 sec)
+  └─ catalog-reindex      — detects empty Solr catalog, runs zencatalog (~80 sec)
        └─ indexes ~6,860 objects
        └─ exits 0 → zope main container starts
 ```
@@ -222,6 +224,7 @@ zope initContainers run in order:
 | Infrastructure pods start | 1–2 min | MariaDB, Redis, RabbitMQ, Solr, ZK reaching Running |
 | MariaDB databases created | ~30 sec | docker-entrypoint.sh runs `init-zenoss-dbs.sql` |
 | zenbuild --xml | 5–10 min | Bootstraps full ZODB object hierarchy |
+| create-admin-user | ~30 sec | Opens ZODB, creates admin user in PAS |
 | ensure-solr-collection | ~30 sec | Creates zenoss_model collection if absent |
 | catalog-reindex | ~80 sec | `zencatalog run --createcatalog --forceindex --workers 2` |
 | Zope main container | ~1 min | runzope initializes, ZenHub workers connect |
@@ -247,12 +250,15 @@ Watch zope's initContainers as they run:
 
 ```bash
 # See which initContainer is currently running
-# STATUS column shows Init:N/5 — maps to: fix-permissions, wait-for-mariadb,
-# zodb-init, ensure-solr-collection, catalog-reindex
+# STATUS column shows Init:N/6 — maps to: fix-permissions, wait-for-mariadb,
+# zodb-init, create-admin-user, ensure-solr-collection, catalog-reindex
 kubectl get pod -n zenoss -l app.kubernetes.io/name=zope
 
 # Stream zodb-init logs (most of the wait time is here)
 kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c zodb-init --follow
+
+# Stream create-admin-user logs
+kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c create-admin-user --follow
 
 # Stream catalog-reindex logs
 kubectl logs -n zenoss -l app.kubernetes.io/name=zope -c catalog-reindex --follow
@@ -267,6 +273,7 @@ expected log patterns, and diagnosis of stalls, see
 On restart (ZODB already initialized):
 
 - `zodb-init` queries `object_state`, finds rows, exits immediately
+- `create-admin-user` finds admin in PAS userManager, exits immediately
 - `ensure-solr-collection` finds `zenoss_model` exists, Phase 2 waits ~5–15 sec for Solr
   shard leader election, exits
 - `catalog-reindex` finds `numFound > 0`, exits immediately

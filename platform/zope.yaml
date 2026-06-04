@@ -220,6 +220,77 @@ spec:
               subPath: global.conf
 
         # -----------------------------------------------------------------------
+        # create-admin-user
+        # Creates the Zenoss admin user in ZODB PAS on fresh install.
+        # zenbuild bootstraps the ZODB object hierarchy but does not create
+        # the admin user. The ControlCenter deployment relied on a post-startup
+        # zenoss_init_post script that has no equivalent here. This initContainer
+        # opens ZODB directly (same mechanism as zenbuild/zencatalog), checks PAS
+        # userManager, and creates admin if absent. Idempotent — on pod restart,
+        # admin already exists and the initContainer exits immediately.
+        # -----------------------------------------------------------------------
+        - name: create-admin-user
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 1337
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+              export ZENHOME=/opt/zenoss
+              export PATH=$PATH:/opt/zenoss/bin
+              cat > /tmp/create_admin.py << 'PYEOF'
+              import os, transaction
+              import Zope2
+              Zope2.configure('/opt/zenoss/etc/zope.conf')
+              app = Zope2.app()
+              # Admin lives in the ROOT acl_users (app.acl_users), not zport.acl_users.
+              # pasmonkey.py updateCredentials routes admin auth to getPhysicalRoot().acl_users.
+              acl_users = app.acl_users
+              user_manager = acl_users.userManager
+              existing = list(user_manager.listUserIds())
+              if 'admin' in existing:
+                  print('Admin user already exists in root acl_users, skipping.')
+                  transaction.abort()
+              else:
+                  password = os.environ.get('ZENOSS_ADMIN_PASSWORD', 'zenoss')
+                  user_manager.doAddUser('admin', password)
+                  role_manager = acl_users.roleManager
+                  role_manager.doAssignRoleToPrincipal('admin', 'Manager')
+                  role_manager.doAssignRoleToPrincipal('admin', 'ZenManager')
+                  transaction.commit()
+                  print('Admin user created successfully in root acl_users.')
+              PYEOF
+              $ZENHOME/bin/python /tmp/create_admin.py
+          env:
+            - name: ZENHOME
+              value: /opt/zenoss
+            - name: PYTHONPATH
+              value: /opt/zenoss/lib/python
+            - name: ZENOSS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zenoss-secrets
+                  key: ZENOSS_ADMIN_PASSWORD
+          volumeMounts:
+            - name: zope-var
+              mountPath: /opt/zenoss/var
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/global.conf
+              subPath: global.conf
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zope.conf
+              subPath: zope.conf
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zodb_db_main.conf
+              subPath: zodb_db_main.conf
+            - name: zenoss-config
+              mountPath: /opt/zenoss/etc/zodb_db_session.conf
+              subPath: zodb_db_session.conf
+
+        # -----------------------------------------------------------------------
         # ensure-solr-collection
         # Waits for Solr to be ready and creates the zenoss_model collection
         # if it doesn't already exist. Replaces the manual solr-create-collection
