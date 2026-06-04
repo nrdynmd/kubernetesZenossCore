@@ -137,11 +137,8 @@ spec:
 
         # -----------------------------------------------------------------------
         # wait-for-mariadb
-        # Uses ping-only (not a query) to avoid a deadlock on fresh install:
-        # the mariadb readiness probe now gates on object_state having rows,
-        # which only happens after zodb-init runs zenbuild. If this initContainer
-        # used a query routed via the ClusterIP Service it would wait forever —
-        # mariadb not Ready → no endpoints → query never reaches the pod.
+        # Waits for MariaDB to accept connections. Uses headless DNS to reach
+        # the pod directly — resolves regardless of readiness probe state.
         # -----------------------------------------------------------------------
         - name: wait-for-mariadb
           image: zenoss/core_6.3:6.3.2_1
@@ -164,24 +161,15 @@ spec:
         # -----------------------------------------------------------------------
         # ensure-solr-collection
         # Waits for Solr to be ready and creates the zenoss_model collection
-        # if it doesn't already exist. Replaces the manual solr-create-collection
-        # Job. Idempotent — exits cleanly if collection already exists.
-        # Uses solr:6.6 to match the Solr version running in the cluster.
-        #
-        # Runs BEFORE zodb-init: zenbuild --xml calls XmlDataLoader.loadDatabase()
-        # which reindexes into the Solr catalog. If the zenoss_model collection
-        # does not exist when zenbuild runs, XmlDataLoader fails, zodb-init
-        # restarts, and ZODB is left in a partial state (device classes missing).
+        # if it doesn't already exist. Idempotent — exits cleanly if collection
+        # already exists.
         #
         # Two-phase readiness check:
         # Phase 1: Collections API responds (Solr HTTP layer up)
-        # Phase 2: Query against zenoss_model returns status=0 (SolrCloud
-        #          leader election complete, shards ready for reads/writes).
-        # The Collections API responding does NOT guarantee SolrCloud is ready
-        # for queries — on reboot the collection already exists so Phase 1
-        # passes immediately, but shards may not have elected leaders yet.
-        # Without Phase 2, Zope starts and the first zencatalog reindex may
-        # commit data that isn't yet visible, requiring a second run.
+        # Phase 2: Query against zenoss_model returns status=0 — confirms
+        #          SolrCloud shard leader election is complete. Without Phase 2,
+        #          catalog-reindex may commit into a shard that isn't yet
+        #          query-visible, requiring a second manual run.
         # -----------------------------------------------------------------------
         - name: ensure-solr-collection
           image: solr:6.6
@@ -211,135 +199,6 @@ spec:
                 sleep 5
               done
               echo "Solr zenoss_model is query-ready."
-
-        # -----------------------------------------------------------------------
-        # zodb-init
-        # Checks whether ZODB (RelStorage) has been initialized. On a fresh
-        # install object_state is absent or empty — runs zenbuild --xml to
-        # create the Application root and zport hierarchy. On pod restart
-        # (object_state has rows) this exits immediately.
-        #
-        # Why this matters for other services: the mariadb readiness probe
-        # gates on object_state having rows. Services that wait-for-mariadb via
-        # the ClusterIP Service automatically wait for ZODB initialization to
-        # complete — no separate wait-for-zope initContainers needed.
-        # -----------------------------------------------------------------------
-        - name: zodb-init
-          image: zenoss/core_6.3:6.3.2_1
-          imagePullPolicy: IfNotPresent
-          securityContext:
-            runAsUser: 1337
-          command:
-            - /bin/bash
-            - -c
-            - |
-              echo "Checking ZODB initialization state..."
-              COUNT=$(mysql -u zenoss -pzenoss \
-                -h mariadb-0.mariadb-headless.zenoss.svc.cluster.local zodb \
-                --skip-column-names \
-                -e "SELECT COUNT(*) FROM object_state;" 2>/dev/null || echo "0")
-              if [ "${COUNT:-0}" -eq 0 ] 2>/dev/null; then
-                echo "ZODB uninitialized — running zenbuild --xml..."
-                export PATH=$PATH:/opt/zenoss/bin
-                # zenbuild reads connection params from global.conf (not
-                # zodb_db_main.conf). The configmap global.conf has the
-                # ClusterIP hostname, which has no endpoints while mariadb is
-                # NotReady. Mount it to /tmp and write a modified copy with
-                # the headless per-pod hostname before running zenbuild.
-                sed 's|^zodb-host .*|zodb-host mariadb-0.mariadb-headless.zenoss.svc.cluster.local|' \
-                  /tmp/global-configmap.conf > /opt/zenoss/etc/global.conf
-                zenbuild --xml
-                RC=$?
-                if [ $RC -ne 0 ]; then
-                  echo "ERROR: zenbuild --xml exited $RC" >&2
-                  exit $RC
-                fi
-                echo "zenbuild complete — ZODB initialized."
-              else
-                echo "ZODB already initialized ($COUNT objects), skipping."
-              fi
-          env:
-            - name: ZENHOME
-              value: /opt/zenoss
-            - name: PYTHONPATH
-              value: /opt/zenoss/lib/python
-          volumeMounts:
-            - name: zope-var
-              mountPath: /opt/zenoss/var
-            - name: zenoss-config
-              mountPath: /tmp/global-configmap.conf
-              subPath: global.conf
-
-        # -----------------------------------------------------------------------
-        # create-admin-user
-        # Creates the Zenoss admin user in ZODB PAS on fresh install.
-        # zenbuild bootstraps the ZODB object hierarchy but does not create
-        # the admin user. The ControlCenter deployment relied on a post-startup
-        # zenoss_init_post script that has no equivalent here. This initContainer
-        # opens ZODB directly (same mechanism as zenbuild/zencatalog), checks PAS
-        # userManager, and creates admin if absent. Idempotent — on pod restart,
-        # admin already exists and the initContainer exits immediately.
-        # -----------------------------------------------------------------------
-        - name: create-admin-user
-          image: zenoss/core_6.3:6.3.2_1
-          imagePullPolicy: IfNotPresent
-          securityContext:
-            runAsUser: 1337
-          command:
-            - /bin/bash
-            - -c
-            - |
-              set -e
-              export ZENHOME=/opt/zenoss
-              export PATH=$PATH:/opt/zenoss/bin
-              cat > /tmp/create_admin.py << 'PYEOF'
-              import os, transaction
-              import Zope2
-              Zope2.configure('/opt/zenoss/etc/zope.conf')
-              app = Zope2.app()
-              # Admin lives in the ROOT acl_users (app.acl_users), not zport.acl_users.
-              # pasmonkey.py updateCredentials routes admin auth to getPhysicalRoot().acl_users.
-              acl_users = app.acl_users
-              user_manager = acl_users.userManager
-              existing = list(user_manager.listUserIds())
-              if 'admin' in existing:
-                  print('Admin user already exists in root acl_users, skipping.')
-                  transaction.abort()
-              else:
-                  password = os.environ.get('ZENOSS_ADMIN_PASSWORD', 'zenoss')
-                  user_manager.doAddUser('admin', password)
-                  role_manager = acl_users.roleManager
-                  role_manager.doAssignRoleToPrincipal('admin', 'Manager')
-                  role_manager.doAssignRoleToPrincipal('admin', 'ZenManager')
-                  transaction.commit()
-                  print('Admin user created successfully in root acl_users.')
-              PYEOF
-              $ZENHOME/bin/python /tmp/create_admin.py
-          env:
-            - name: ZENHOME
-              value: /opt/zenoss
-            - name: PYTHONPATH
-              value: /opt/zenoss/lib/python
-            - name: ZENOSS_ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: zenoss-secrets
-                  key: ZENOSS_ADMIN_PASSWORD
-          volumeMounts:
-            - name: zope-var
-              mountPath: /opt/zenoss/var
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/global.conf
-              subPath: global.conf
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/zope.conf
-              subPath: zope.conf
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/zodb_db_main.conf
-              subPath: zodb_db_main.conf
-            - name: zenoss-config
-              mountPath: /opt/zenoss/etc/zodb_db_session.conf
-              subPath: zodb_db_session.conf
 
         # -----------------------------------------------------------------------
         # catalog-reindex

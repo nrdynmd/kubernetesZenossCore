@@ -2,38 +2,33 @@
 # MariaDB
 # =============================================================================
 # Source: ControlCenter service "mariadb" under Infrastructure
-# Image:  mariadb:10.6 (official Docker Hub image)
+# Image:  zenoss/core_6.3:6.3.2_1 (bundled MariaDB 5.5)
 # RAM:    1G   CPU: 2
 # StartLevel: 1 (first tier, no prereqs)
 #
-# Image change from zenoss/core_6.3:6.3.2_1 (MariaDB 5.5) to mariadb:10.6:
-#   - Official image uses docker-entrypoint.sh — no custom command needed
-#   - MARIADB_DATABASE/USER/PASSWORD env vars create the zodb database and
-#     zenoss user on first start (fresh PVC only)
-#   - init-zenoss-dbs.sql creates zodb_session and zenoss_zep databases and
-#     grants zenoss user access (runs once via /docker-entrypoint-initdb.d/)
-#   - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes matches original CC posture
-#   - On existing PVC: entrypoint detects data, skips init, starts mysqld
-#   - Config mounted at /etc/mysql/conf.d/zenoss.cnf (included by official
-#     /etc/mysql/my.cnf via conf.d glob) to preserve official defaults
-#   - Deprecated options removed from my.cnf for 10.6 compatibility:
-#     innodb_additional_mem_pool_size (removed in 10.0)
-#     innodb_file_format (removed in 10.6)
-#     thread_pool_size (thread pool plugin not loaded in official image)
+# Key facts about this image:
+#   - mysqld lives at /usr/libexec/mysqld, started via /usr/bin/mysqld_safe
+#   - /var/lib/mysql is pre-initialized in the image: zenoss_zep, zodb,
+#     zodb_session databases already exist, ZODB object hierarchy fully built
+#   - /etc/my.cnf is production-tuned and shipped in the image
+#   - MariaDB runs as uid=27 (mysql) — mysqld_safe handles user switching
+#   - No MYSQL_* env vars needed — not the Docker Hub image, databases exist
 #
 # Translation notes:
-#   - StatefulSet with volumeClaimTemplate for /var/lib/mysql
-#   - my.cnf mounted from ConfigMap preserving original Zenoss tuning
-#   - controlplane_consumer import (:8444) omitted - CC-specific, no K8s equiv
+#   - initContainer db-bootstrap: copies pre-built /var/lib/mysql from image
+#     into the PVC on first start (PVC is empty). On restart, detects existing
+#     data and skips. ZODB is already initialized — no zenbuild needed.
+#   - my.cnf mounted from ConfigMap at /etc/my.cnf, replacing image default
+#     but preserving all original Zenoss tuning.
+#   - readinessProbe: simple mysqladmin ping — no object_state gate needed
+#     because ZODB is pre-built.
 # =============================================================================
 
 ---
 # ConfigMap for my.cnf
-# Content sourced from the original image's /etc/my.cnf (zenoss/core_6.3:6.3.2_1)
+# Content sourced directly from the image's /etc/my.cnf (zenoss/core_6.3:6.3.2_1)
 # plus binary logging additions for future replication readiness.
-# Mounted at /etc/mysql/conf.d/zenoss.cnf — included by official image's
-# /etc/mysql/my.cnf via conf.d glob, preserving official image defaults.
-# Deprecated MariaDB 5.5 options removed for 10.6 compatibility.
+# Mount at /etc/my.cnf replaces the image default but preserves all tuning.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -47,7 +42,7 @@ data:
   my.cnf: |
     #---------------------------------------------------------------------------
     # Zenoss DataStore Configuration
-    # Source: zenoss/core_6.3:6.3.2_1 /etc/my.cnf (adapted for MariaDB 10.6)
+    # Source: zenoss/core_6.3:6.3.2_1 /etc/my.cnf
     # Managed via Kubernetes ConfigMap - edit here, restart pod to apply
     #---------------------------------------------------------------------------
     [mysqld]
@@ -67,12 +62,16 @@ data:
     innodb_buffer_pool_instances = 1
 
     innodb_log_file_size = 200M
+    innodb_additional_mem_pool_size = 32M
     innodb_log_buffer_size = 8M
     innodb_flush_method = O_DIRECT
     innodb_flush_log_at_trx_commit = 2
     innodb_thread_concurrency = 0
+    innodb_file_format = Barracuda
     innodb_purge_threads = 1
     innodb_max_purge_lag = 0
+
+    thread_pool_size = 32
 
     query_cache_size = 0
     query_cache_type = OFF
@@ -83,6 +82,7 @@ data:
     log_error = /var/lib/mysql/mysqld.err
 
     # Binary logging - enables future replication/Galera promotion
+    # Not in original image config but added for production readiness
     log_bin = mysql-bin
     log_bin_trust_function_creators = 1
     binlog_format = ROW
@@ -102,26 +102,15 @@ data:
     [mysqldump]
     max_allowed_packet = 64M
 
-  # Init SQL — run once on first start after MARIADB_DATABASE creates `zodb`
-  # and the zenoss user. Creates remaining databases and grants access.
-  # Only executed when /var/lib/mysql is empty (official image behaviour).
-  init-zenoss-dbs.sql: |
-    -- zodb is created by MARIADB_DATABASE with the server default charset
-    -- (utf8mb3). The Zenoss RelStorage patch (mysqladaptermonkey.py) creates
-    -- a VARCHAR(60000) column which exceeds utf8mb3's 21844-char limit.
-    -- latin1 (1 byte/char) raises that limit to 60000, fixing fresh-install.
-    ALTER DATABASE `zodb` CHARACTER SET latin1 COLLATE latin1_swedish_ci;
-    CREATE DATABASE IF NOT EXISTS `zodb_session`
-      CHARACTER SET latin1 COLLATE latin1_swedish_ci;
-    CREATE DATABASE IF NOT EXISTS `zenoss_zep`
-      CHARACTER SET utf8 COLLATE utf8_general_ci;
-    GRANT ALL PRIVILEGES ON `zodb_session`.* TO 'zenoss'@'%';
-    GRANT ALL PRIVILEGES ON `zenoss_zep`.*    TO 'zenoss'@'%';
-    FLUSH PRIVILEGES;
+    [mysqld_safe]
+    malloc-lib = /usr/lib64/libjemalloc.so.1
 
 ---
 # Headless Service for stable per-pod DNS within the StatefulSet
 # Enables: mariadb-0.mariadb-headless.zenoss.svc.cluster.local
+# publishNotReadyAddresses: true allows zope's wait-for-mariadb to resolve
+# the pod IP directly even during the brief startup window before the
+# readiness probe passes.
 apiVersion: v1
 kind: Service
 metadata:
@@ -133,10 +122,6 @@ metadata:
     tier: infrastructure
 spec:
   clusterIP: None
-  # publishNotReadyAddresses ensures mariadb-0.mariadb-headless DNS resolves
-  # even when mariadb-0 is NotReady. Required so zope's zodb-init initContainer
-  # can reach the pod directly via headless DNS to run zenbuild --xml without
-  # going through the ClusterIP Service (which has no endpoints when NotReady).
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: mariadb
@@ -216,7 +201,6 @@ spec:
         app.kubernetes.io/name: mariadb
         tier: infrastructure
     spec:
-      # Anti-affinity: spreads replicas across nodes when scaled beyond 1
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -227,101 +211,92 @@ spec:
                     app.kubernetes.io/name: mariadb
                 topologyKey: kubernetes.io/hostname
 
-      # Give MariaDB time to flush dirty pages and close connections cleanly
       terminationGracePeriodSeconds: 60
+
+      # -----------------------------------------------------------------------
+      # db-bootstrap
+      # Kubernetes mounts an empty PVC at /var/lib/mysql, replacing the
+      # pre-initialized databases baked into the image. On first start, copy
+      # the image's /var/lib/mysql (including pre-built ZODB, ZEP, session
+      # databases) into the PVC. On subsequent starts the PVC has data and
+      # we skip. Detection: presence of /var/lib/mysql-pvc/mysql system db.
+      # -----------------------------------------------------------------------
+      initContainers:
+        - name: db-bootstrap
+          image: zenoss/core_6.3:6.3.2_1
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              if [ ! -d /var/lib/mysql-pvc/mysql ]; then
+                echo "PVC is empty — bootstrapping from image data..."
+                cp -a /var/lib/mysql/. /var/lib/mysql-pvc/
+                echo "Bootstrap complete."
+              else
+                echo "PVC already initialized — skipping bootstrap."
+              fi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql-pvc
 
       containers:
         - name: mariadb
-          image: mariadb:10.6
+          image: zenoss/core_6.3:6.3.2_1
           imagePullPolicy: IfNotPresent
 
-          # Official mariadb:10.6 image uses docker-entrypoint.sh.
-          # MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes required — the 10.6
-          # entrypoint rejects MYSQL_ROOT_PASSWORD and an empty string
-          # in MARIADB_ROOT_PASSWORD; only the explicit allow-empty flag works.
-          # Existing PVC data (from MariaDB 5.5) is detected automatically;
-          # the entrypoint chowns /var/lib/mysql and starts mysqld directly.
-          env:
-            - name: MARIADB_DATABASE
-              value: "zodb"
-            - name: MARIADB_USER
-              value: "zenoss"
-            - name: MARIADB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: zenoss-secrets
-                  key: ZEP_DB_PASSWORD
-            - name: MARIADB_ALLOW_EMPTY_ROOT_PASSWORD
-              value: "yes"
+          # mysqld_safe handles user switching to mysql (uid=27) internally,
+          # loads jemalloc via my.cnf [mysqld_safe] section, and manages
+          # the mysqld process lifecycle.
+          command:
+            - /usr/bin/mysqld_safe
+            - --user=mysql
+            - --console
 
           ports:
             - name: mysql
               containerPort: 3306
               protocol: TCP
 
-          # Requests match ControlCenter RAMCommitment (1G, 2 CPU).
-          # Limits are generous to avoid throttling on a capable node.
           resources:
             requests:
-              memory: "256Mi"
-              cpu: "50m"
+              memory: "1Gi"
+              cpu: "500m"
             limits:
               memory: "2Gi"
               cpu: "2000m"
 
           volumeMounts:
-            # PVC mounted at the standard data directory
             - name: data
               mountPath: /var/lib/mysql
-            # Custom tuning mounted as a conf.d drop-in — included by the
-            # official image's /etc/mysql/my.cnf via conf.d glob.
-            # Does not replace the official image's base configuration.
             - name: config
-              mountPath: /etc/mysql/conf.d/zenoss.cnf
+              mountPath: /etc/my.cnf
               subPath: my.cnf
               readOnly: true
-            - name: config
-              mountPath: /docker-entrypoint-initdb.d/init-zenoss-dbs.sql
-              subPath: init-zenoss-dbs.sql
-              readOnly: true
 
-          # readinessProbe — pod is Ready only when:
-          # 1. MariaDB accepts connections (basic connectivity)
-          # 2. ZODB is initialized: object_state exists and has rows
-          # Condition 2 is only true after zope's zodb-init initContainer
-          # runs zenbuild --xml on a fresh install. This causes all services
-          # whose wait-for-mariadb initContainers connect via the ClusterIP
-          # Service to automatically wait for ZODB initialization without
-          # needing separate wait-for-zope initContainers.
+          # ZODB is pre-built — simple ping is sufficient.
+          # No object_state gate needed.
           readinessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
-                  mysql --protocol TCP -u root -h 127.0.0.1 -P 3306 \
-                    -e 'select 1' > /dev/null 2>&1 && \
-                  mysql --protocol TCP -u zenoss -pzenoss -h 127.0.0.1 \
-                    -P 3306 zodb \
-                    -e "SELECT 1 FROM object_state LIMIT 1;" > /dev/null 2>&1
+                  mysqladmin ping -h 127.0.0.1 --silent 2>/dev/null
             initialDelaySeconds: 20
             periodSeconds: 10
-            timeoutSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 6
             successThreshold: 1
 
-          # livenessProbe — restart pod if MariaDB stops responding
           livenessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
-                  mysql --protocol TCP \
-                    -u root \
-                    -h 127.0.0.1 \
-                    -P 3306 \
-                    -e 'select 1' > /dev/null 2>&1
+                  mysqladmin ping -h 127.0.0.1 --silent 2>/dev/null
             initialDelaySeconds: 60
             periodSeconds: 15
             timeoutSeconds: 5
@@ -333,9 +308,6 @@ spec:
           configMap:
             name: mariadb-config
 
-  # volumeClaimTemplates — creates data-mariadb-0 PVC automatically.
-  # k3s local-path-provisioner fulfills this with no additional config.
-  # To use cloud storage when migrating: add storageClassName field.
   volumeClaimTemplates:
     - metadata:
         name: data
