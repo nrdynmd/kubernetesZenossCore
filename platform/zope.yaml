@@ -162,6 +162,57 @@ spec:
               echo "MariaDB is pingable."
 
         # -----------------------------------------------------------------------
+        # ensure-solr-collection
+        # Waits for Solr to be ready and creates the zenoss_model collection
+        # if it doesn't already exist. Replaces the manual solr-create-collection
+        # Job. Idempotent — exits cleanly if collection already exists.
+        # Uses solr:6.6 to match the Solr version running in the cluster.
+        #
+        # Runs BEFORE zodb-init: zenbuild --xml calls XmlDataLoader.loadDatabase()
+        # which reindexes into the Solr catalog. If the zenoss_model collection
+        # does not exist when zenbuild runs, XmlDataLoader fails, zodb-init
+        # restarts, and ZODB is left in a partial state (device classes missing).
+        #
+        # Two-phase readiness check:
+        # Phase 1: Collections API responds (Solr HTTP layer up)
+        # Phase 2: Query against zenoss_model returns status=0 (SolrCloud
+        #          leader election complete, shards ready for reads/writes).
+        # The Collections API responding does NOT guarantee SolrCloud is ready
+        # for queries — on reboot the collection already exists so Phase 1
+        # passes immediately, but shards may not have elected leaders yet.
+        # Without Phase 2, Zope starts and the first zencatalog reindex may
+        # commit data that isn't yet visible, requiring a second run.
+        # -----------------------------------------------------------------------
+        - name: ensure-solr-collection
+          image: solr:6.6
+          command:
+            - /bin/bash
+            - -c
+            - |
+              echo "Waiting for Solr Collections API..."
+              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=LIST" 2>/dev/null; do
+                echo "Solr not ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Solr Collections API is ready."
+
+              COLLECTIONS=$(curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=LIST")
+              if echo "$COLLECTIONS" | grep -q "zenoss_model"; then
+                echo "Collection zenoss_model already exists."
+              else
+                echo "Creating zenoss_model collection..."
+                curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=CREATE&name=zenoss_model&numShards=1&replicationFactor=1&collection.configName=zenoss_model"
+                echo "Collection created successfully."
+              fi
+
+              echo "Waiting for zenoss_model to accept queries (SolrCloud shard leader election)..."
+              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0&wt=json" 2>/dev/null | grep -q '"status":0'; do
+                echo "zenoss_model not query-ready, retrying in 5s..."
+                sleep 5
+              done
+              echo "Solr zenoss_model is query-ready."
+
+        # -----------------------------------------------------------------------
         # zodb-init
         # Checks whether ZODB (RelStorage) has been initialized. On a fresh
         # install object_state is absent or empty — runs zenbuild --xml to
@@ -289,52 +340,6 @@ spec:
             - name: zenoss-config
               mountPath: /opt/zenoss/etc/zodb_db_session.conf
               subPath: zodb_db_session.conf
-
-        # -----------------------------------------------------------------------
-        # ensure-solr-collection
-        # Waits for Solr to be ready and creates the zenoss_model collection
-        # if it doesn't already exist. Replaces the manual solr-create-collection
-        # Job. Idempotent — exits cleanly if collection already exists.
-        # Uses solr:6.6 to match the Solr version running in the cluster.
-        #
-        # Two-phase readiness check:
-        # Phase 1: Collections API responds (Solr HTTP layer up)
-        # Phase 2: Query against zenoss_model returns status=0 (SolrCloud
-        #          leader election complete, shards ready for reads/writes).
-        # The Collections API responding does NOT guarantee SolrCloud is ready
-        # for queries — on reboot the collection already exists so Phase 1
-        # passes immediately, but shards may not have elected leaders yet.
-        # Without Phase 2, Zope starts and the first zencatalog reindex may
-        # commit data that isn't yet visible, requiring a second run.
-        # -----------------------------------------------------------------------
-        - name: ensure-solr-collection
-          image: solr:6.6
-          command:
-            - /bin/bash
-            - -c
-            - |
-              echo "Waiting for Solr Collections API..."
-              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=LIST" 2>/dev/null; do
-                echo "Solr not ready, retrying in 5s..."
-                sleep 5
-              done
-              echo "Solr Collections API is ready."
-
-              COLLECTIONS=$(curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=LIST")
-              if echo "$COLLECTIONS" | grep -q "zenoss_model"; then
-                echo "Collection zenoss_model already exists."
-              else
-                echo "Creating zenoss_model collection..."
-                curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/admin/collections?action=CREATE&name=zenoss_model&numShards=1&replicationFactor=1&collection.configName=zenoss_model"
-                echo "Collection created successfully."
-              fi
-
-              echo "Waiting for zenoss_model to accept queries (SolrCloud shard leader election)..."
-              until curl -sf "http://solr.zenoss.svc.cluster.local:8983/solr/zenoss_model/select?q=*:*&rows=0&wt=json" 2>/dev/null | grep -q '"status":0'; do
-                echo "zenoss_model not query-ready, retrying in 5s..."
-                sleep 5
-              done
-              echo "Solr zenoss_model is query-ready."
 
         # -----------------------------------------------------------------------
         # catalog-reindex
