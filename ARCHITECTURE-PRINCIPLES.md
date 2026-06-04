@@ -488,3 +488,30 @@ Until a LoadBalancer is in place, pin `zensyslog` and `zentrap` pods to a
 specific node using `nodeSelector` or `nodeName`, and direct network devices
 to that node's IP. This makes the NodePort approach reliable for a known
 single node.
+
+### StatefulSet PVC retention — explicit `whenDeleted: Delete` for dev/test teardown
+
+Kubernetes StatefulSets default to `whenDeleted: Retain` for
+`persistentVolumeClaimRetentionPolicy`. Without an explicit policy, PVCs
+survive StatefulSet deletion — they are not deleted when the StatefulSet is
+deleted, only when the PVC object itself is deleted.
+
+All StatefulSets in this repo carry an explicit policy:
+
+```yaml
+persistentVolumeClaimRetentionPolicy:
+  whenDeleted: Delete   # dev/test: namespace deletion fully cleans up data
+  whenScaled: Retain    # scale-down does not destroy data
+```
+
+`whenDeleted: Delete` means that when `kubectl delete namespace zenoss` is
+run, all StatefulSet PVCs are deleted as part of the cascade — the
+local-path-provisioner then removes the backing hostPath directory.
+This gives a fully clean slate for the next `kubectl apply`, with no
+leftover PVC data from a previous deployment.
+
+**Production deployments:** Change `whenDeleted` to `Retain` on any
+StatefulSet that holds data you want to survive accidental namespace
+deletion (especially `mariadb`, `victoriametrics`, and `zope-var`).
+`whenDeleted: Delete` is appropriate only when data loss on teardown is
+acceptable — i.e., local dev and CI environments.

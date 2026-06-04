@@ -111,6 +111,9 @@ metadata:
 spec:
   serviceName: victoriametrics
   replicas: 1
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete   # dev/test: namespace deletion fully cleans up data
+    whenScaled: Retain    # scale-down does not destroy data
   updateStrategy:
     type: RollingUpdate
   selector:

@@ -466,3 +466,34 @@ Stateful data lives in:
 
 Solr data is recoverable via `zencatalog run --createcatalog --forceindex`. All others
 require a backup to restore.
+
+### Full Clean-Slate Reset (Dev/Test)
+
+To completely tear down the namespace and start fresh — deleting all pods,
+services, and PVC data:
+
+```bash
+kubectl delete namespace zenoss
+# Wait for all PVs to be fully deleted before redeploying:
+kubectl get pv --watch   # all zenoss PVs should disappear (reclaimPolicy: Delete)
+# Then redeploy:
+kubectl apply -f namespace.yaml
+kubectl apply -f configmap.yaml
+kubectl apply -f secrets.yaml
+kubectl apply -f infrastructure/
+kubectl apply -f platform/
+kubectl apply -f collector/
+```
+
+**Warning: This destroys all data** — ZODB device/configuration data, metrics
+history in VictoriaMetrics, event history in ZEP, and Solr model catalog.
+The next boot will run as a fresh install (setup wizard on first login).
+
+This works because all StatefulSets carry `persistentVolumeClaimRetentionPolicy:
+whenDeleted: Delete`. On namespace deletion, Kubernetes deletes the StatefulSet,
+which cascades to delete the PVCs, which triggers the local-path-provisioner
+to remove the backing hostPath directories.
+
+**Production deployments:** Change `whenDeleted` to `Retain` to prevent data
+loss on accidental namespace deletion. With `Retain`, PVCs survive StatefulSet
+and namespace deletion and must be deleted manually.
