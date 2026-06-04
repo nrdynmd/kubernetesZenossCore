@@ -126,18 +126,57 @@ fields that must be changed.
 
 ### global.conf Credentials Are Plaintext in ConfigMap
 
-**What:** `global.conf` (in the `zenoss-config` ConfigMap) contains database passwords,
-RabbitMQ credentials, and Redis URLs in plaintext. Anyone with `kubectl get configmap`
-access in the `zenoss` namespace can read all service credentials.
+**What:** `global.conf` in the `zenoss-config` ConfigMap contains database passwords,
+RabbitMQ credentials, and Redis URLs in plaintext — for example:
 
-**Why it exists:** The original CC deployment rendered `global.conf` from a template that
-read credentials from CC's secure store. This deployment pre-renders the file into a
-ConfigMap, matching the CC model but losing the secrets separation.
+```
+zodb-password zenoss
+amqppassword zenoss
+```
 
-**Long-term fix:** Add an initContainer that renders `global.conf` at pod startup from
-Kubernetes Secrets using `envsubst` or a small Python script. The ConfigMap would contain
-the template; the initContainer writes the rendered file to an `emptyDir` volume that is
-then mounted by the main container. No cleartext credentials in ConfigMap.
+Anyone with `kubectl get configmap -n zenoss` access can read all service credentials.
+Because `configmap.yaml` is committed to git, these values are also visible in version
+control history.
+
+**Why it exists:** Zenoss's config system reads `global.conf` as a literal key-value file.
+There is no environment variable substitution — `${MY_SECRET}` in `global.conf` is passed
+literally to the application, not expanded. This matches the original ControlCenter model
+where `global.conf` was also a plaintext rendered file, but in CC it was rendered at
+runtime from a secure store and never persisted to disk in a shared location.
+
+**Current mitigation:** Restrict ConfigMap read access in the `zenoss` namespace using
+Kubernetes RBAC. Grant `get`/`list` on ConfigMaps only to service accounts that require
+it, and deny it to general cluster users:
+
+```yaml
+# Example: deny configmap read to default service account
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deny-configmap-read
+  namespace: zenoss
+rules: []   # no rules = no access beyond cluster defaults
+```
+
+In practice, restrict who can `kubectl exec` into pods or `kubectl get configmap` in the
+`zenoss` namespace. Do not expose the Kubernetes API server to untrusted networks.
+
+**Long-term fix:** Add an initContainer to each pod that renders `global.conf` at startup
+from a Secret, then writes it to an `emptyDir` volume mounted by the main container. The
+ConfigMap holds only the template (with placeholder tokens, no values); the Secret holds
+the credentials. The main container mounts the `emptyDir`, not the ConfigMap directly.
+No cleartext credentials ever appear in a ConfigMap or in git.
+
+```
+initContainer (render-config):
+  reads: Secret zenoss-secrets
+  reads: ConfigMap global.conf.tmpl (template with ${ZODB_PASSWORD} tokens)
+  writes: /etc/zenoss/global.conf on emptyDir volume
+  tool: envsubst or a small Python script
+
+main container:
+  mounts: emptyDir at /opt/zenoss/etc/global.conf
+```
 
 ---
 
